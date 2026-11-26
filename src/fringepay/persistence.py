@@ -1016,7 +1016,8 @@ class PaymentRepository:
             async with self.database.sessions() as session:
                 existing = await session.scalar(
                     select(LedgerTransactionRow).where(
-                        LedgerTransactionRow.reference == journal.reference
+                        LedgerTransactionRow.tenant_id == tenant_id,
+                        LedgerTransactionRow.reference == journal.reference,
                     )
                 )
                 if existing is None:
