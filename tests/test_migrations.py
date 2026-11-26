@@ -36,6 +36,7 @@ def test_initial_migration_creates_expected_tables(
             "provider_webhook_events",
             "api_credentials",
             "settlement_records",
+            "worker_heartbeats",
             "alembic_version",
         }
         assert expected <= table_names
