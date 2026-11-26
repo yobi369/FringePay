@@ -714,6 +714,25 @@ class PaymentRepository:
                 "stopped_at": row.stopped_at,
             }
 
+    async def outbox_summary(self) -> dict[str, object]:
+        """Summarize dispatch backlog and unresolved events for operator monitoring."""
+        now = datetime.now(UTC)
+        async with self.database.sessions() as session:
+            rows = await session.execute(
+                select(
+                    ProviderDispatchOutboxRow.status,
+                    func.count(ProviderDispatchOutboxRow.id),
+                ).group_by(ProviderDispatchOutboxRow.status)
+            )
+            counts = {status: int(count) for status, count in rows.all()}
+            oldest_due_at = await session.scalar(
+                select(func.min(ProviderDispatchOutboxRow.available_at)).where(
+                    ProviderDispatchOutboxRow.status.in_(("pending", "retry")),
+                    ProviderDispatchOutboxRow.available_at <= now,
+                )
+            )
+            return {"counts": counts, "oldest_due_at": oldest_due_at}
+
     async def outbox_status(self, outbox_id: str) -> tuple[str, int, str | None] | None:
         async with self.database.sessions() as session:
             event = await session.get(ProviderDispatchOutboxRow, outbox_id)
