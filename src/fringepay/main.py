@@ -22,7 +22,7 @@ async def lifespan(application: FastAPI):
     validate_provider_settings(settings)
     database = Database(settings.database_url)
     try:
-        if settings.environment != "production":
+        if settings.environment in {"development", "test"}:
             await database.create_schema()
         else:
             await database.verify_schema_revision(LATEST_SCHEMA_REVISION)
@@ -38,7 +38,7 @@ app = FastAPI(
     title="FringePay API",
     description="Provider-independent payment orchestration API. Sandbox foundation only.",
     version="0.1.0",
-    docs_url="/docs" if settings.environment != "production" else None,
+    docs_url="/docs" if settings.environment in {"development", "test"} else None,
     redoc_url=None,
     lifespan=lifespan,
 )
