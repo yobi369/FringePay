@@ -20,7 +20,9 @@ Check worker liveness independently from API/database readiness:
     docker compose exec worker fringepay-admin worker-status --stale-after-seconds 45
     docker compose exec worker fringepay-admin queue-status --warning-age-seconds 120
 
-The worker container health check uses the heartbeat command. A healthy API does not imply that the background worker is running. A missing, stopped, or stale worker heartbeat exits non-zero and makes the worker container unhealthy. The heartbeat is stored in PostgreSQL and refreshed every 10 seconds; it is operational telemetry, not evidence that a provider or payment rail is healthy.\n\nThe separate `queue-status` command reports pending/retry/processing/unknown/dead-letter/completed counts and the age of the oldest due event. It exits non-zero when unknown or dead-letter events exist, or when due work exceeds the configured warning age. Run it from a scheduler or monitoring system; it does not automatically retry unknown payments or change payment states.
+The worker container health check uses the heartbeat command. A healthy API does not imply that the background worker is running. A missing, stopped, or stale worker heartbeat exits non-zero and makes the worker container unhealthy. The heartbeat is stored in PostgreSQL and refreshed every 10 seconds; it is operational telemetry, not evidence that a provider or payment rail is healthy.
+
+The separate `queue-status` command reports pending/retry/processing/unknown/dead-letter/completed counts and the age of the oldest due event. It exits non-zero when unknown or dead-letter events exist, or when due work exceeds the configured warning age. Run it from a scheduler or monitoring system; it does not automatically retry unknown payments or change payment states.
 
 Stop the stack:
 

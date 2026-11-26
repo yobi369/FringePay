@@ -36,6 +36,12 @@ jobs:
           cache: pip
       - name: Install project and development dependencies
         run: python -m pip install -e ".[dev]"
+      - name: Validate workflow YAML
+        run: ruby -e 'require "yaml"; Dir.glob(".github/workflows/*.yml").each { |path| YAML.load_file(path) }'
+      - name: Validate hosted Daraja workflow shell
+        run: |
+          ruby -ryaml -e 'workflow = YAML.load_file(".github/workflows/daraja-sandbox-e2e.yml"); step = workflow.fetch("jobs").fetch("daraja-sandbox").fetch("steps").find { |item| item["name"] == "Run one sandbox STK Push and verify provider status" }; abort "hosted Daraja run step missing" unless step; File.write("/tmp/fringepay-daraja-sandbox-e2e.sh", step.fetch("run"))'
+          bash -n /tmp/fringepay-daraja-sandbox-e2e.sh
       - name: Lint
         run: ruff check .
       - name: Validate shell bootstrap syntax

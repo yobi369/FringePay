@@ -1,0 +1,176 @@
+name: Daraja sandbox end-to-end check
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_sandbox_test:
+        description: "I confirm this run will send one KSh 1 STK Push to the configured Daraja sandbox test number."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  daraja-sandbox:
+    if: inputs.confirm_sandbox_test == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: fringepay_test
+          POSTGRES_USER: fringepay
+          POSTGRES_PASSWORD: fringepay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fringepay -d fringepay_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      FRINGEPAY_ENVIRONMENT: staging
+      FRINGEPAY_DATABASE_URL: postgresql+asyncpg://fringepay:fringepay_test@localhost:5432/fringepay_test
+      FRINGEPAY_DEFAULT_PROVIDER: daraja
+      FRINGEPAY_DARAJA_ENVIRONMENT: sandbox
+      FRINGEPAY_DARAJA_CONSUMER_KEY: ${{ secrets.FRINGEPAY_DARAJA_CONSUMER_KEY }}
+      FRINGEPAY_DARAJA_CONSUMER_SECRET: ${{ secrets.FRINGEPAY_DARAJA_CONSUMER_SECRET }}
+      FRINGEPAY_DARAJA_SHORTCODE: ${{ secrets.FRINGEPAY_DARAJA_SHORTCODE }}
+      FRINGEPAY_DARAJA_PASSKEY: ${{ secrets.FRINGEPAY_DARAJA_PASSKEY }}
+      FRINGEPAY_DARAJA_TRANSACTION_TYPE: CustomerPayBillOnline
+      FRINGEPAY_TEST_PHONE: ${{ secrets.FRINGEPAY_DARAJA_TEST_PHONE }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install FringePay
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run one sandbox STK Push and verify provider status
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          set +x
+
+          for name in \
+            FRINGEPAY_DARAJA_CONSUMER_KEY \
+            FRINGEPAY_DARAJA_CONSUMER_SECRET \
+            FRINGEPAY_DARAJA_SHORTCODE \
+            FRINGEPAY_DARAJA_PASSKEY \
+            FRINGEPAY_TEST_PHONE; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required repository secret: ${name}"
+              exit 1
+            fi
+          done
+
+          if [[ ! "$FRINGEPAY_TEST_PHONE" =~ ^254[17][0-9]{8}$ ]]; then
+            echo "::error::FringePay Daraja test phone must use 2547XXXXXXXX or 2541XXXXXXXX format."
+            exit 1
+          fi
+
+          export FRINGEPAY_PII_ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+          export FRINGEPAY_DARAJA_CALLBACK_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          export FRINGEPAY_DARAJA_CALLBACK_URL="https://example.com/v1/webhooks/daraja?token=${FRINGEPAY_DARAJA_CALLBACK_SECRET}"
+
+          alembic upgrade head
+
+          uvicorn fringepay.main:app --host 127.0.0.1 --port 8000 --no-access-log >/tmp/fringepay-api.log 2>&1 &
+          API_PID=$!
+          fringepay-worker >/tmp/fringepay-worker.log 2>&1 &
+          WORKER_PID=$!
+          trap 'kill "$API_PID" "$WORKER_PID" 2>/dev/null || true' EXIT
+
+          READY=0
+          for attempt in $(seq 1 60); do
+            if curl --connect-timeout 5 --max-time 5 --fail --silent http://127.0.0.1:8000/ready >/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$READY" != "1" ]]; then
+            echo "::error::FringePay API did not become ready."
+            exit 1
+          fi
+
+          WORKER_READY=0
+          for attempt in $(seq 1 30); do
+            if fringepay-admin worker-status --stale-after-seconds 45 >/dev/null 2>&1; then
+              WORKER_READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$WORKER_READY" != "1" ]]; then
+            echo "::error::FringePay worker did not publish a healthy heartbeat."
+            exit 1
+          fi
+
+          ADMIN_OUTPUT="$(fringepay-admin create-tenant --name "github-actions-daraja-${GITHUB_RUN_ID}")"
+          API_KEY="$(printf '%s\n' "$ADMIN_OUTPUT" | sed -n 's/^API key (shown once): //p')"
+          unset ADMIN_OUTPUT
+          if [[ -z "$API_KEY" ]]; then
+            echo "::error::Could not create an isolated sandbox test tenant."
+            exit 1
+          fi
+
+          PAYLOAD="$(python - <<'PY'
+          import json
+          import os
+
+          print(json.dumps({
+              "amount_minor": 100,
+              "currency": "KES",
+              "reference": f"GHA-{os.environ['GITHUB_RUN_ID']}",
+              "phone_number": os.environ["FRINGEPAY_TEST_PHONE"],
+          }))
+          PY
+          )"
+
+          PAYMENT_RESPONSE="$(curl --connect-timeout 5 --max-time 30 --fail --silent --show-error \
+            -X POST http://127.0.0.1:8000/v1/payments \
+            -H "Content-Type: application/json" \
+            -H "X-API-Key: $API_KEY" \
+            -H "Idempotency-Key: gha-daraja-${GITHUB_RUN_ID}" \
+            --data "$PAYLOAD")"
+          PAYMENT_ID="$(printf '%s' "$PAYMENT_RESPONSE" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+          unset PAYMENT_RESPONSE PAYLOAD
+
+          echo "Created sandbox payment: $PAYMENT_ID"
+          FINAL_STATUS=""
+          for attempt in $(seq 1 90); do
+            PAYMENT_JSON="$(curl --connect-timeout 5 --max-time 15 --fail --silent --show-error \
+              -H "X-API-Key: $API_KEY" \
+              "http://127.0.0.1:8000/v1/payments/$PAYMENT_ID" 2>/dev/null || true)"
+            FINAL_STATUS="$(printf '%s' "$PAYMENT_JSON" | python -c 'import json,sys; print(json.load(sys.stdin).get("status", "unavailable"))' 2>/dev/null || printf 'unavailable')"
+            unset PAYMENT_JSON
+            if [[ "$FINAL_STATUS" == "succeeded" ]]; then
+              break
+            fi
+            if [[ "$FINAL_STATUS" == "failed" || "$FINAL_STATUS" == "cancelled" ]]; then
+              echo "::error::Daraja sandbox payment finished with status: $FINAL_STATUS"
+              exit 1
+            fi
+            sleep 10
+          done
+
+          if [[ "$FINAL_STATUS" != "succeeded" ]]; then
+            echo "::error::Daraja sandbox payment did not reach succeeded within 15 minutes. Last status: $FINAL_STATUS"
+            exit 1
+          fi
+
+          fringepay-admin worker-status --stale-after-seconds 45
+          fringepay-admin queue-status --warning-age-seconds 120
+          unset API_KEY
+          echo "Daraja sandbox STK Push and provider status-query verification passed."
