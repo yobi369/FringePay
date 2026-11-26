@@ -14,7 +14,7 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is unavailable
 command -v python3 >/dev/null 2>&1 || fail "python3 is required to generate local secrets."
 command -v curl >/dev/null 2>&1 || fail "curl is required for local health checks."
 
-if [[ -e .env ]]; then
+if [[ -e .env || -L .env ]]; then
   fail ".env already exists. Back it up and remove it only if you intentionally want to replace the local configuration."
 fi
 
