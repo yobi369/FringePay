@@ -45,7 +45,7 @@ Exit criteria: reproducible sandbox deployment, real Daraja sandbox transaction 
 
 ### Milestone B — Controlled merchant pilot readiness
 
-- Merchant onboarding and scoped API credentials, credential rotation, suspension, and audit trail.
+- Merchant onboarding, scoped API credentials, no-downtime credential rotation, tenant suspension/reactivation, and status-change audit history are implemented through administrative commands. A merchant-facing onboarding and operations portal remains outstanding.
 - Minimal merchant portal for transactions, payment status, API keys, webhook endpoints, and reconciliation exports.
 - Signed outbound merchant webhooks with retries, replay controls, delivery history, and dead-letter handling.
 - Durable provider request/response metadata with data minimization and redaction.
