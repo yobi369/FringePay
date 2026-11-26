@@ -54,3 +54,30 @@ def test_daraja_requires_callback_secret_in_url_and_configuration() -> None:
         daraja_callback_secret=secret,
     )
     validate_provider_settings(settings)
+
+
+def test_staging_requires_postgresql_and_valid_pii_encryption() -> None:
+    settings = production_settings(environment="staging")
+    validate_provider_settings(settings)
+
+
+def test_staging_rejects_sqlite_database() -> None:
+    settings = production_settings(
+        environment="staging",
+        database_url="sqlite+aiosqlite:///./fringepay.db",
+    )
+    with pytest.raises(ValueError, match="staging and production require"):
+        validate_provider_settings(settings)
+
+
+def test_staging_requires_pii_encryption_key() -> None:
+    settings = production_settings(environment="staging", pii_encryption_key=None)
+    with pytest.raises(ValueError, match="required in production"):
+        validate_provider_settings(settings)
+
+
+def test_unknown_environment_is_rejected() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(environment="prod")
