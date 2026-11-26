@@ -93,7 +93,7 @@ jobs:
 
           READY=0
           for attempt in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:8000/ready >/dev/null; then
+            if curl --connect-timeout 5 --max-time 5 --fail --silent http://127.0.0.1:8000/ready >/dev/null; then
               READY=1
               break
             fi
@@ -138,7 +138,7 @@ jobs:
           PY
           )"
 
-          PAYMENT_RESPONSE="$(curl --fail --silent --show-error \
+          PAYMENT_RESPONSE="$(curl --connect-timeout 5 --max-time 30 --fail --silent --show-error \
             -X POST http://127.0.0.1:8000/v1/payments \
             -H "Content-Type: application/json" \
             -H "X-API-Key: $API_KEY" \
@@ -150,7 +150,7 @@ jobs:
           echo "Created sandbox payment: $PAYMENT_ID"
           FINAL_STATUS=""
           for attempt in $(seq 1 90); do
-            PAYMENT_JSON="$(curl --fail --silent --show-error \
+            PAYMENT_JSON="$(curl --connect-timeout 5 --max-time 15 --fail --silent --show-error \
               -H "X-API-Key: $API_KEY" \
               "http://127.0.0.1:8000/v1/payments/$PAYMENT_ID" 2>/dev/null || true)"
             FINAL_STATUS="$(printf '%s' "$PAYMENT_JSON" | python -c 'import json,sys; print(json.load(sys.stdin).get("status", "unavailable"))' 2>/dev/null || printf 'unavailable')"
