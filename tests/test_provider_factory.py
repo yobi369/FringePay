@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 from cryptography.fernet import Fernet
 
 from fringepay.config import Settings
@@ -77,7 +78,5 @@ def test_staging_requires_pii_encryption_key() -> None:
 
 
 def test_unknown_environment_is_rejected() -> None:
-    from pydantic import ValidationError
-
     with pytest.raises(ValidationError):
         Settings(environment="prod")
