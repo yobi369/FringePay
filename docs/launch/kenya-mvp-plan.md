@@ -15,7 +15,7 @@ Completed in the repository:
 - Unknown provider outcomes are quarantined rather than blindly retried.
 - PII phone-number encryption support, required by production configuration.
 - Double-entry journal primitives and settlement matching primitives.
-- Docker image, PostgreSQL/API/worker Compose stack, deployment runbook, and CI checks.
+- Docker image, PostgreSQL/API/worker Compose stack, deployment runbook, CI checks, and persistent worker heartbeat/health reporting.
 - Latest main-branch CI run passed Ruff, pytest (including PostgreSQL service tests), Docker Compose validation, and image build.
 
 Not yet proven:
@@ -38,7 +38,7 @@ Launch the product quickly as a **sandbox integration preview** for technical de
 - Verify the callback URL is publicly reachable over HTTPS and its query token is redacted from all proxy/platform logs.
 - Create a dedicated demo tenant and scoped API key; never use the local development key for a shared environment.
 - Publish an OpenAPI integration guide and clearly label the environment as sandbox.
-- Add monitoring for API readiness, worker heartbeat/queue age, provider status-query failures, unknown outcomes, and database health.
+- Extend monitoring from worker liveness to queue age, provider status-query failures, unknown outcomes, and database health.
 - Document backup/restore, rollback, credential rotation, support contact, and incident response.
 
 Exit criteria: reproducible sandbox deployment, real Daraja sandbox transaction verified end-to-end, no unresolved critical/high security findings, green CI, and documented recovery procedure.
@@ -84,7 +84,7 @@ Exit criteria: security review, operational runbook, provider-approved pilot sco
 ## Immediate engineering priorities
 
 1. Enforce production startup requirements before opening database connections: PostgreSQL, valid Fernet PII key, and complete provider/callback configuration.
-2. Add worker heartbeat and queue-age readiness/monitoring; API database readiness alone is insufficient.
+2. Extend operational monitoring with queue-age metrics, provider status-query failures, unknown-outcome alerts, and database health dashboards; worker liveness is now exposed through a persistent heartbeat and container health check.
 3. Run a real Daraja sandbox transaction using the configured application and validate all callback/status-query paths.
 4. Complete payment-to-ledger posting and a reliable settlement/receipt reconciliation path.
 5. Add outbound merchant webhook delivery and a minimal merchant operations interface.
