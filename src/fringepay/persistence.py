@@ -43,7 +43,7 @@ from fringepay.reconciliation import (
 )
 from fringepay.service import CreatePayment
 
-LATEST_SCHEMA_REVISION = "0007_payment_phone_number"
+LATEST_SCHEMA_REVISION = "0008_worker_heartbeat"
 
 
 class Base(DeclarativeBase):
@@ -149,6 +149,17 @@ class ProviderDispatchOutboxRow(Base):
         onupdate=lambda: datetime.now(UTC),
         nullable=False,
     )
+
+
+class WorkerHeartbeatRow(Base):
+    __tablename__ = "worker_heartbeats"
+
+    worker_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    hostname: Mapped[str] = mapped_column(String(128), nullable=False)
+    process_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class LedgerAccountRow(Base):
@@ -650,6 +661,56 @@ class PaymentRepository:
                 event.locked_at = None
                 event.last_error_code = error_code[:64]
                 event.updated_at = datetime.now(UTC)
+
+    async def record_worker_heartbeat(
+        self,
+        worker_id: str,
+        hostname: str,
+        process_id: int,
+        started_at: datetime,
+        *,
+        stopped: bool = False,
+    ) -> None:
+        """Persist a worker liveness signal; a stopped or stale process is not healthy."""
+        now = datetime.now(UTC)
+        async with self.database.sessions() as session:
+            async with session.begin():
+                row = await session.get(WorkerHeartbeatRow, worker_id)
+                if row is None:
+                    session.add(
+                        WorkerHeartbeatRow(
+                            worker_id=worker_id,
+                            hostname=hostname[:128],
+                            process_id=process_id,
+                            started_at=started_at,
+                            last_seen_at=now,
+                            stopped_at=now if stopped else None,
+                        )
+                    )
+                else:
+                    row.hostname = hostname[:128]
+                    row.process_id = process_id
+                    row.last_seen_at = now
+                    row.stopped_at = now if stopped else None
+
+    async def latest_worker_heartbeat(self) -> dict[str, str | int | datetime | None] | None:
+        """Return the most recently observed worker without exposing payment data."""
+        async with self.database.sessions() as session:
+            row = await session.scalar(
+                select(WorkerHeartbeatRow)
+                .order_by(WorkerHeartbeatRow.last_seen_at.desc())
+                .limit(1)
+            )
+            if row is None:
+                return None
+            return {
+                "worker_id": row.worker_id,
+                "hostname": row.hostname,
+                "process_id": row.process_id,
+                "started_at": row.started_at,
+                "last_seen_at": row.last_seen_at,
+                "stopped_at": row.stopped_at,
+            }
 
     async def outbox_status(self, outbox_id: str) -> tuple[str, int, str | None] | None:
         async with self.database.sessions() as session:
