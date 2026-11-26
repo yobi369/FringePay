@@ -25,7 +25,7 @@ def test_production_rejects_non_postgresql_database() -> None:
 
 def test_production_requires_a_valid_pii_encryption_key() -> None:
     settings = production_settings(pii_encryption_key=None)
-    with pytest.raises(ValueError, match="required in production"):
+    with pytest.raises(ValueError, match="required in staging and production"):
         validate_provider_settings(settings)
 
 
