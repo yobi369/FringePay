@@ -1,6 +1,6 @@
 import pytest
-from pydantic import ValidationError
 from cryptography.fernet import Fernet
+from pydantic import ValidationError
 
 from fringepay.config import Settings
 from fringepay.provider_factory import validate_provider_settings
