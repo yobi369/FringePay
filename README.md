@@ -114,7 +114,7 @@ The sandbox webhook secret is configured with FRINGEPAY_SANDBOX_WEBHOOK_SECRET. 
 
 ## Launch milestones
 
-See docs/launch/kenya-mvp-plan.md for the release stages and payment safety invariants, docs/integrations/daraja-sandbox.md for the Daraja sandbox setup, and docs/deployment/docker-runbook.md for container deployment and operations.
+See docs/launch/kenya-mvp-plan.md for the release stages and payment safety invariants, docs/integrations/daraja-sandbox.md for local Daraja setup, docs/integrations/hosted-daraja-sandbox.md for the GitHub-hosted sandbox end-to-end check, and docs/deployment/docker-runbook.md for container deployment and operations.
 
 ## Safety and scope
 
