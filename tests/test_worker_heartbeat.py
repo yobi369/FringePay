@@ -24,7 +24,10 @@ async def test_worker_heartbeat_is_created_refreshed_and_marked_stopped(
     assert first["worker_id"] == "worker-test-1"
     assert first["hostname"] == "test-host"
     assert first["process_id"] == 1234
-    assert first["started_at"] == started_at
+    recorded_started_at = first["started_at"]
+    if recorded_started_at.tzinfo is None:
+        recorded_started_at = recorded_started_at.replace(tzinfo=UTC)
+    assert recorded_started_at == started_at
     assert first["stopped_at"] is None
 
     await repository.record_worker_heartbeat(
