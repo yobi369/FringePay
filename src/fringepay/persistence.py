@@ -158,7 +158,7 @@ class WorkerHeartbeatRow(Base):
     hostname: Mapped[str] = mapped_column(String(128), nullable=False)
     process_id: Mapped[int] = mapped_column(Integer, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
