@@ -14,7 +14,7 @@ docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is unavailable
 command -v python3 >/dev/null 2>&1 || fail "python3 is required to generate local secrets."
 command -v curl >/dev/null 2>&1 || fail "curl is required for local health checks."
 
-if [[ -e .env ]]; then
+if [[ -e .env || -L .env ]]; then
   fail ".env already exists. Back it up and remove it only if you intentionally want to replace the local configuration."
 fi
 
@@ -50,7 +50,7 @@ umask 077
   printf 'FRINGEPAY_ENVIRONMENT=development\n'
   printf 'FRINGEPAY_API_PREFIX=/v1\n'
   printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD"
-  printf 'FRINGEPAY_DEFAULT_PROVIDER=daraja\n'
+  printf 'FRINGEPAY_DEFAULT_PROVIDER=sandbox\n'
   printf 'FRINGEPAY_DARAJA_ENVIRONMENT=sandbox\n'
   printf 'FRINGEPAY_DARAJA_CONSUMER_KEY=%s\n' "$CONSUMER_KEY"
   printf 'FRINGEPAY_DARAJA_CONSUMER_SECRET=%s\n' "$CONSUMER_SECRET"
@@ -91,8 +91,11 @@ printf 'API:       http://127.0.0.1:8000\n'
 printf 'Readiness: http://127.0.0.1:8000/ready\n'
 printf '\nNext: start a temporary HTTPS tunnel in a second terminal:\n'
 printf '  cloudflared tunnel --url http://localhost:8000\n'
-printf 'Then set FRINGEPAY_DARAJA_CALLBACK_URL in .env to:\n'
-printf '  https://YOUR-TUNNEL.trycloudflare.com/v1/webhooks/daraja?token=THE_CALLBACK_SECRET_IN_DOTENV\n'
+printf 'The stack starts with the deterministic sandbox provider before a public callback URL exists.\n'
+printf 'After the tunnel starts, set these two values in .env:\n'
+printf '  FRINGEPAY_DEFAULT_PROVIDER=daraja\n'
+printf '  FRINGEPAY_DARAJA_CALLBACK_URL=https://YOUR-TUNNEL.trycloudflare.com/v1/webhooks/daraja?token=THE_CALLBACK_SECRET_IN_DOTENV\n'
+printf 'Keep FRINGEPAY_DARAJA_ENVIRONMENT=sandbox.\n'
 printf 'Do not paste the callback URL or secrets into public issues or chat.\n'
 printf 'After editing .env, restart API and worker:\n'
 printf '  docker compose up -d --force-recreate api worker\n'
