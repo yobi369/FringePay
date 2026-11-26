@@ -60,7 +60,10 @@ async def test_postgres_reservation_rolls_back_all_records_when_outbox_insert_fa
             )
         )
         outbox_count = await session.scalar(
-            select(func.count()).select_from(ProviderDispatchOutboxRow)
+            select(func.count())
+            .select_from(ProviderDispatchOutboxRow)
+            .join(PaymentRow, ProviderDispatchOutboxRow.payment_id == PaymentRow.id)
+            .where(PaymentRow.reference == reference)
         )
 
     assert payment_count == 0
