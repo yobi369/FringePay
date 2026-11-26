@@ -349,7 +349,7 @@ class PaymentRepository:
         settings = get_settings()
         self.phone_cipher = PhoneNumberCipher(
             settings.pii_encryption_key,
-            required=settings.environment == "production",
+            required=settings.environment in {"staging", "production"},
         )
 
     @staticmethod
