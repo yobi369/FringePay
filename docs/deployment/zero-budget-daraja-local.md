@@ -40,11 +40,12 @@ Install `cloudflared` using Cloudflare's official installation instructions. In 
 
 Cloudflare prints a temporary HTTPS URL ending in `.trycloudflare.com`. It changes when the Quick Tunnel is restarted and works only while the process remains running.
 
-Edit the local .env file and set:
+Edit the local `.env` file and set both values:
 
+    FRINGEPAY_DEFAULT_PROVIDER=daraja
     FRINGEPAY_DARAJA_CALLBACK_URL=https://YOUR-TUNNEL.trycloudflare.com/v1/webhooks/daraja?token=THE_CALLBACK_SECRET_FROM_DOTENV
 
-Use the exact callback secret already generated in .env. Do not generate a different one for the URL. Save the file, then recreate the API and worker containers:
+Use the exact callback secret already generated in `.env`. Do not generate a different one for the URL. Keep `FRINGEPAY_DARAJA_ENVIRONMENT=sandbox`. Save the file, then recreate the API and worker containers:
 
     docker compose up -d --force-recreate api worker
 
