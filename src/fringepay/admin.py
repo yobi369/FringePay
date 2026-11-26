@@ -22,6 +22,19 @@ async def create_tenant(name: str) -> None:
         await database.close()
 
 
+async def issue_api_key(tenant_id: str, label: str) -> None:
+    database = Database(get_settings().database_url)
+    try:
+        repository = PaymentRepository(database)
+        api_key = await repository.create_api_key(tenant_id, label)
+        print(f"Tenant ID: {tenant_id}")
+        print(f"API key (shown once): {api_key}")
+        print("Store this key in a secret manager; it cannot be retrieved later.")
+        print(f"Key prefix for future revocation: {api_key[:24]}")
+    finally:
+        await database.close()
+
+
 async def revoke_api_key(tenant_id: str, key_prefix: str) -> None:
     database = Database(get_settings().database_url)
     try:
@@ -114,6 +127,10 @@ def main() -> None:
     create = commands.add_parser("create-tenant")
     create.add_argument("--name", required=True)
 
+    issue = commands.add_parser("create-api-key")
+    issue.add_argument("--tenant-id", required=True)
+    issue.add_argument("--label", required=True)
+
     revoke = commands.add_parser("revoke-api-key")
     revoke.add_argument("--tenant-id", required=True)
     revoke.add_argument("--key-prefix", required=True)
@@ -127,6 +144,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "create-tenant":
         asyncio.run(create_tenant(args.name))
+    elif args.command == "create-api-key":
+        asyncio.run(issue_api_key(args.tenant_id, args.label))
     elif args.command == "revoke-api-key":
         asyncio.run(revoke_api_key(args.tenant_id, args.key_prefix))
     elif args.command == "worker-status":

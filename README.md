@@ -90,7 +90,7 @@ Apply versioned migrations before running a deployment that does not auto-create
 
     alembic upgrade head
 
-The local compose password is for development only. Replace it and use managed secrets for any shared environment. Local development seeds a tenant and the local-only key local-development-key. For a deployed environment, apply migrations and run fringepay-admin create-tenant --name "Merchant Name"; the random API key is displayed once and must be stored in a secret manager. Revoke a credential with fringepay-admin revoke-api-key --tenant-id TENANT_ID --key-prefix KEY_PREFIX.
+The local compose password is for development only. Replace it and use managed secrets for any shared environment. Local development seeds a tenant and the local-only key local-development-key. For a deployed environment, apply migrations and run `fringepay-admin create-tenant --name "Merchant Name"`; the random API key is displayed once and must be stored in a secret manager. Issue a replacement key before revoking the old one with `fringepay-admin create-api-key --tenant-id TENANT_ID --label "rotation-2026-11"`. Update the merchant integration, verify it works, then revoke the old credential with `fringepay-admin revoke-api-key --tenant-id TENANT_ID --key-prefix OLD_KEY_PREFIX`. The create command prints the new key prefix for future revocation; the full key cannot be retrieved later.
 
 Compose starts the API and worker as separate services. The worker uses the selected provider adapter: the deterministic sandbox by default, or Daraja sandbox when FRINGEPAY_DEFAULT_PROVIDER=daraja and its sandbox credentials are configured.
 

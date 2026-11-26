@@ -1165,3 +1165,27 @@ class PaymentRepository:
                     )
                 )
         return tenant_id, api_key
+
+    async def create_api_key(self, tenant_id: str, label: str) -> str:
+        """Issue a new one-time-display credential for an existing active tenant."""
+        if not label.strip() or len(label) > 64:
+            raise ValueError("API key label must contain 1 to 64 characters")
+        api_key = "fp_test_" + secrets.token_urlsafe(32)
+        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.get(TenantRow, tenant_id)
+                if tenant is None:
+                    raise KeyError("tenant not found")
+                if tenant.status != "active":
+                    raise ValueError("cannot issue an API key for an inactive tenant")
+                session.add(
+                    ApiCredentialRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        key_prefix=api_key[:24],
+                        key_hash=key_hash,
+                        label=label.strip(),
+                    )
+                )
+        return api_key
