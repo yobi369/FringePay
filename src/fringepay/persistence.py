@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Integer,
+    Index,
     PrimaryKeyConstraint,
     String,
     UniqueConstraint,
@@ -43,7 +44,7 @@ from fringepay.reconciliation import (
 )
 from fringepay.service import CreatePayment
 
-LATEST_SCHEMA_REVISION = "0008_worker_heartbeat"
+LATEST_SCHEMA_REVISION = "0009_tenant_status_audit"
 
 
 class Base(DeclarativeBase):
@@ -57,6 +58,29 @@ class TenantRow(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+
+
+class TenantStatusEventRow(Base):
+    __tablename__ = "tenant_status_events"
+    __table_args__ = (
+        Index(
+            "ix_tenant_status_events_tenant_changed_at",
+            "tenant_id",
+            "changed_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
+    previous_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    new_status: Mapped[str] = mapped_column(String(16), nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(String(256), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
 
@@ -1165,6 +1189,75 @@ class PaymentRepository:
                     )
                 )
         return tenant_id, api_key
+
+    async def set_tenant_status(
+        self,
+        tenant_id: str,
+        new_status: str,
+        actor: str,
+        reason: str,
+    ) -> bool:
+        """Change tenant access state and append an audit event atomically."""
+        if new_status not in {"active", "suspended"}:
+            raise ValueError("tenant status must be active or suspended")
+        if not actor.strip() or len(actor) > 128:
+            raise ValueError("audit actor must contain 1 to 128 characters")
+        if not reason.strip() or len(reason) > 256:
+            raise ValueError("audit reason must contain 1 to 256 characters")
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.get(TenantRow, tenant_id)
+                if tenant is None:
+                    raise KeyError("tenant not found")
+                if tenant.status == new_status:
+                    return False
+                previous_status = tenant.status
+                tenant.status = new_status
+                session.add(
+                    TenantStatusEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        previous_status=previous_status,
+                        new_status=new_status,
+                        actor=actor.strip(),
+                        reason=reason.strip(),
+                    )
+                )
+                return True
+
+    async def tenant_status_snapshot(
+        self, tenant_id: str, limit: int = 20
+    ) -> dict[str, object]:
+        """Return current tenant status and its most recent audit events."""
+        if limit < 1 or limit > 100:
+            raise ValueError("history limit must be between 1 and 100")
+        async with self.database.sessions() as session:
+            tenant = await session.get(TenantRow, tenant_id)
+            if tenant is None:
+                raise KeyError("tenant not found")
+            events = (
+                await session.scalars(
+                    select(TenantStatusEventRow)
+                    .where(TenantStatusEventRow.tenant_id == tenant_id)
+                    .order_by(TenantStatusEventRow.changed_at.desc())
+                    .limit(limit)
+                )
+            ).all()
+            return {
+                "tenant_id": tenant.id,
+                "name": tenant.name,
+                "status": tenant.status,
+                "history": [
+                    {
+                        "previous_status": event.previous_status,
+                        "new_status": event.new_status,
+                        "actor": event.actor,
+                        "reason": event.reason,
+                        "changed_at": event.changed_at,
+                    }
+                    for event in events
+                ],
+            }
 
     async def create_api_key(self, tenant_id: str, label: str) -> str:
         """Issue a new one-time-display credential for an existing active tenant."""
