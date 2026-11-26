@@ -104,7 +104,18 @@ jobs:
             exit 1
           fi
 
-          fringepay-admin worker-status --stale-after-seconds 45
+          WORKER_READY=0
+          for attempt in $(seq 1 30); do
+            if fringepay-admin worker-status --stale-after-seconds 45 >/dev/null 2>&1; then
+              WORKER_READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$WORKER_READY" != "1" ]]; then
+            echo "::error::FringePay worker did not publish a healthy heartbeat."
+            exit 1
+          fi
 
           ADMIN_OUTPUT="$(fringepay-admin create-tenant --name "github-actions-daraja-${GITHUB_RUN_ID}")"
           API_KEY="$(printf '%s\n' "$ADMIN_OUTPUT" | sed -n 's/^API key (shown once): //p')"
@@ -134,7 +145,7 @@ jobs:
             -H "Idempotency-Key: gha-daraja-${GITHUB_RUN_ID}" \
             --data "$PAYLOAD")"
           PAYMENT_ID="$(printf '%s' "$PAYMENT_RESPONSE" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
-          unset PAYMENT_RESPONSE PAYLOAD API_KEY
+          unset PAYMENT_RESPONSE PAYLOAD
 
           echo "Created sandbox payment: $PAYMENT_ID"
           FINAL_STATUS=""
@@ -161,4 +172,5 @@ jobs:
 
           fringepay-admin worker-status --stale-after-seconds 45
           fringepay-admin queue-status --warning-age-seconds 120
+          unset API_KEY
           echo "Daraja sandbox STK Push and provider status-query verification passed."
