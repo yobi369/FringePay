@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import select
 
 from fringepay.config import get_settings
 from fringepay.domain import Money, PaymentStatus
