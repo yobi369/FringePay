@@ -36,6 +36,8 @@ jobs:
           cache: pip
       - name: Install project and development dependencies
         run: python -m pip install -e ".[dev]"
+      - name: Validate workflow YAML
+        run: ruby -e 'require "yaml"; Dir.glob(".github/workflows/*.yml").each { |path| YAML.load_file(path) }'
       - name: Lint
         run: ruff check .
       - name: Validate shell bootstrap syntax
