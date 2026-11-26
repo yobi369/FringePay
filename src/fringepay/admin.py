@@ -68,6 +68,45 @@ async def worker_status(stale_after_seconds: int = 45) -> int:
         await database.close()
 
 
+async def queue_status(warning_age_seconds: int = 120) -> int:
+    """Report due queue age and events requiring operator intervention."""
+    if warning_age_seconds < 1:
+        raise ValueError("warning-age-seconds must be positive")
+    database = Database(get_settings().database_url)
+    try:
+        repository = PaymentRepository(database)
+        summary = await repository.outbox_summary()
+        counts = summary["counts"]
+        if not isinstance(counts, dict):
+            raise RuntimeError("outbox summary counts are invalid")
+        statuses = ("pending", "retry", "processing", "unknown", "dead_letter", "completed")
+        for status in statuses:
+            print(f"{status}: {int(counts.get(status, 0))}")
+
+        oldest_due_at = summary["oldest_due_at"]
+        queue_age_seconds = 0
+        if oldest_due_at is not None:
+            if not isinstance(oldest_due_at, datetime):
+                raise RuntimeError("outbox due timestamp is invalid")
+            if oldest_due_at.tzinfo is None:
+                oldest_due_at = oldest_due_at.replace(tzinfo=UTC)
+            queue_age_seconds = max(
+                0, int((datetime.now(UTC) - oldest_due_at).total_seconds())
+            )
+        print(f"Oldest due event age: {queue_age_seconds}s")
+
+        needs_attention = (
+            int(counts.get("unknown", 0)) > 0
+            or int(counts.get("dead_letter", 0)) > 0
+            or queue_age_seconds > warning_age_seconds
+        )
+        status = "attention_required" if needs_attention else "clear"
+        print(f"Queue status: {status}")
+        return 1 if needs_attention else 0
+    finally:
+        await database.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="fringepay-admin")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -82,6 +121,9 @@ def main() -> None:
     worker = commands.add_parser("worker-status")
     worker.add_argument("--stale-after-seconds", type=int, default=45)
 
+    queue = commands.add_parser("queue-status")
+    queue.add_argument("--warning-age-seconds", type=int, default=120)
+
     args = parser.parse_args()
     if args.command == "create-tenant":
         asyncio.run(create_tenant(args.name))
@@ -89,6 +131,8 @@ def main() -> None:
         asyncio.run(revoke_api_key(args.tenant_id, args.key_prefix))
     elif args.command == "worker-status":
         raise SystemExit(asyncio.run(worker_status(args.stale_after_seconds)))
+    elif args.command == "queue-status":
+        raise SystemExit(asyncio.run(queue_status(args.warning_age_seconds)))
 
 
 if __name__ == "__main__":
