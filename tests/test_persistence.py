@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -260,3 +261,48 @@ def test_production_repository_requires_pii_encryption_key(
             PaymentRepository(database)
     finally:
         get_settings.cache_clear()
+
+
+
+@pytest.mark.asyncio
+async def test_outbox_summary_reports_due_age_and_manual_review_states(
+    tmp_path: Path,
+) -> None:
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'outbox-summary.db'}")
+    await database.create_schema()
+    repository = PaymentRepository(database)
+    due_payment, _ = await repository.reserve(
+        CreatePayment(Money(1000, "KES"), "queue-due-order"), "queue-due-key"
+    )
+    unknown_payment, _ = await repository.reserve(
+        CreatePayment(Money(1100, "KES"), "queue-unknown-order"), "queue-unknown-key"
+    )
+    dead_payment, _ = await repository.reserve(
+        CreatePayment(Money(1200, "KES"), "queue-dead-order"), "queue-dead-key"
+    )
+
+    async with database.sessions() as session:
+        async with session.begin():
+            events = (
+                await session.scalars(
+                    select(ProviderDispatchOutboxRow).where(
+                        ProviderDispatchOutboxRow.payment_id.in_(
+                            (due_payment.id, unknown_payment.id, dead_payment.id)
+                        )
+                    )
+                )
+            ).all()
+            by_payment = {event.payment_id: event for event in events}
+            by_payment[due_payment.id].available_at = (
+                datetime.now(UTC) - timedelta(minutes=3)
+            )
+            by_payment[unknown_payment.id].status = "unknown"
+            by_payment[dead_payment.id].status = "dead_letter"
+
+    summary = await repository.outbox_summary()
+    counts = summary["counts"]
+    assert counts["pending"] == 1
+    assert counts["unknown"] == 1
+    assert counts["dead_letter"] == 1
+    assert summary["oldest_due_at"] is not None
+    await database.close()
