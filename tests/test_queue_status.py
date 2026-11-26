@@ -1,11 +1,16 @@
 import asyncio
 from pathlib import Path
+
 from sqlalchemy import select
 
 from fringepay.admin import queue_status
 from fringepay.config import get_settings
 from fringepay.domain import Money
-from fringepay.persistence import Database, PaymentRepository, ProviderDispatchOutboxRow
+from fringepay.persistence import (
+    Database,
+    PaymentRepository,
+    ProviderDispatchOutboxRow,
+)
 from fringepay.service import CreatePayment
 
 
