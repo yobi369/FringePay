@@ -73,7 +73,7 @@ def test_staging_rejects_sqlite_database() -> None:
 
 def test_staging_requires_pii_encryption_key() -> None:
     settings = production_settings(environment="staging", pii_encryption_key=None)
-    with pytest.raises(ValueError, match="required in production"):
+    with pytest.raises(ValueError, match="required in staging and production"):
         validate_provider_settings(settings)
 
 
