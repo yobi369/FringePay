@@ -149,7 +149,7 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
     process_id = os.getpid()
     started_at = datetime.now(UTC)
     try:
-        if settings.environment != "production":
+        if settings.environment in {"development", "test"}:
             await database.create_schema()
         else:
             await database.verify_schema_revision(LATEST_SCHEMA_REVISION)
