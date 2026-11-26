@@ -1,7 +1,5 @@
 import asyncio
 from pathlib import Path
-
-import pytest
 from sqlalchemy import select
 
 from fringepay.admin import queue_status
