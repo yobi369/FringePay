@@ -14,6 +14,13 @@ View logs:
 
     docker compose logs -f api worker
 
+Check worker liveness independently from API/database readiness:
+
+    docker compose ps
+    docker compose exec worker fringepay-admin worker-status --stale-after-seconds 45
+
+The worker container health check uses the same heartbeat command. A healthy API does not imply that the background worker is running. A missing, stopped, or stale worker heartbeat exits non-zero and makes the worker container unhealthy. The heartbeat is stored in PostgreSQL and refreshed every 10 seconds; it is operational telemetry, not evidence that a provider or payment rail is healthy.
+
 Stop the stack:
 
     docker compose down
@@ -26,7 +33,7 @@ Fresh local development uses SQLAlchemy metadata creation. Before a shared or pr
 
     docker compose run --rm --no-deps api alembic upgrade head
 
-The production API verifies the database revision at startup and refuses to serve traffic when the schema is behind.
+The production API and worker verify the database revision at startup and refuse to serve traffic when the schema is behind. The current required revision is maintained in the application code and advanced with each migration.
 
 ## Daraja sandbox
 
