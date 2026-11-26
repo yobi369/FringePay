@@ -15,8 +15,8 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
-    Integer,
     Index,
+    Integer,
     PrimaryKeyConstraint,
     String,
     UniqueConstraint,
@@ -1206,7 +1206,11 @@ class PaymentRepository:
             raise ValueError("audit reason must contain 1 to 256 characters")
         async with self.database.sessions() as session:
             async with session.begin():
-                tenant = await session.get(TenantRow, tenant_id)
+                tenant = await session.scalar(
+                    select(TenantRow)
+                    .where(TenantRow.id == tenant_id)
+                    .with_for_update()
+                )
                 if tenant is None:
                     raise KeyError("tenant not found")
                 if tenant.status == new_status:
