@@ -75,7 +75,7 @@ jobs:
           done
 
           if [[ ! "$FRINGEPAY_TEST_PHONE" =~ ^254[17][0-9]{8}$ ]]; then
-            echo "::error::FRingepay Daraja test phone must use 2547XXXXXXXX or 2541XXXXXXXX format."
+            echo "::error::FringePay Daraja test phone must use 2547XXXXXXXX or 2541XXXXXXXX format."
             exit 1
           fi
 
@@ -151,7 +151,7 @@ jobs:
           FINAL_STATUS=""
           for attempt in $(seq 1 90); do
             PAYMENT_JSON="$(curl --fail --silent --show-error \
-              -H "X-API-Key: $(printf '%s' "$ADMIN_OUTPUT" | sed -n 's/^API key (shown once): //p')" \
+              -H "X-API-Key: $API_KEY" \
               "http://127.0.0.1:8000/v1/payments/$PAYMENT_ID" 2>/dev/null || true)"
             FINAL_STATUS="$(printf '%s' "$PAYMENT_JSON" | python -c 'import json,sys; print(json.load(sys.stdin).get("status", "unavailable"))' 2>/dev/null || printf 'unavailable')"
             unset PAYMENT_JSON
