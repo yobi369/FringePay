@@ -33,7 +33,13 @@ Fresh local development uses SQLAlchemy metadata creation. Before a shared or pr
 
     docker compose run --rm --no-deps api alembic upgrade head
 
-The production API and worker verify the database revision at startup and refuse to serve traffic when the schema is behind. The current required revision is maintained in the application code and advanced with each migration.
+The staging and production API and worker verify the database revision at startup and refuse to serve traffic when the schema is behind. The current required revision is maintained in the application code and advanced with each migration.
+
+## Environment modes
+
+- `development` and `test` may create the local schema automatically and expose the interactive API documentation.
+- `staging` and `production` require PostgreSQL, a valid Fernet phone-number encryption key, and an already migrated database. They never auto-create or seed the local development schema, and interactive API documentation is disabled.
+- Use `staging` for pre-production deployments. Keep its provider configured for the Daraja sandbox; live provider endpoints remain disabled in this release.
 
 ## Daraja sandbox
 

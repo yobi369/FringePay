@@ -1,5 +1,6 @@
 import pytest
 from cryptography.fernet import Fernet
+from pydantic import ValidationError
 
 from fringepay.config import Settings
 from fringepay.provider_factory import validate_provider_settings
@@ -24,7 +25,7 @@ def test_production_rejects_non_postgresql_database() -> None:
 
 def test_production_requires_a_valid_pii_encryption_key() -> None:
     settings = production_settings(pii_encryption_key=None)
-    with pytest.raises(ValueError, match="required in production"):
+    with pytest.raises(ValueError, match="required in staging and production"):
         validate_provider_settings(settings)
 
 
@@ -54,3 +55,28 @@ def test_daraja_requires_callback_secret_in_url_and_configuration() -> None:
         daraja_callback_secret=secret,
     )
     validate_provider_settings(settings)
+
+
+def test_staging_requires_postgresql_and_valid_pii_encryption() -> None:
+    settings = production_settings(environment="staging")
+    validate_provider_settings(settings)
+
+
+def test_staging_rejects_sqlite_database() -> None:
+    settings = production_settings(
+        environment="staging",
+        database_url="sqlite+aiosqlite:///./fringepay.db",
+    )
+    with pytest.raises(ValueError, match="staging and production require"):
+        validate_provider_settings(settings)
+
+
+def test_staging_requires_pii_encryption_key() -> None:
+    settings = production_settings(environment="staging", pii_encryption_key=None)
+    with pytest.raises(ValueError, match="required in staging and production"):
+        validate_provider_settings(settings)
+
+
+def test_unknown_environment_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(environment="prod")

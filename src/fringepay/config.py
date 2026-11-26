@@ -1,12 +1,13 @@
 """Runtime configuration with safe development defaults."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    environment: str = "development"
+    environment: Literal["development", "test", "staging", "production"] = "development"
     api_prefix: str = "/v1"
     database_url: str = "sqlite+aiosqlite:///./fringepay.db"
     sandbox_webhook_secret: str | None = None

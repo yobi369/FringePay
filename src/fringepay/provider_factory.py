@@ -10,9 +10,9 @@ from fringepay.providers import PaymentProvider, SandboxProvider
 
 def validate_provider_settings(settings: Settings) -> None:
     """Fail fast when the selected adapter cannot be safely configured."""
-    if settings.environment == "production":
+    if settings.environment in {"staging", "production"}:
         if not settings.database_url.startswith("postgresql+asyncpg://"):
-            raise ValueError("production requires a PostgreSQL async database URL")
+            raise ValueError("staging and production require a PostgreSQL async database URL")
         PhoneNumberCipher(settings.pii_encryption_key, required=True)
     if settings.default_provider == "sandbox":
         return

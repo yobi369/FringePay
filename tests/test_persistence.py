@@ -247,15 +247,16 @@ async def test_phone_number_is_encrypted_at_rest_when_key_is_configured(
     get_settings.cache_clear()
 
 
+@pytest.mark.parametrize("environment", ["staging", "production"])
 def test_production_repository_requires_pii_encryption_key(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, environment: str
 ) -> None:
-    monkeypatch.setenv("FRINGEPAY_ENVIRONMENT", "production")
+    monkeypatch.setenv("FRINGEPAY_ENVIRONMENT", environment)
     monkeypatch.delenv("FRINGEPAY_PII_ENCRYPTION_KEY", raising=False)
     get_settings.cache_clear()
     database = Database(f"sqlite+aiosqlite:///{tmp_path / 'production-pii.db'}")
     try:
-        with pytest.raises(ValueError, match="required in production"):
+        with pytest.raises(ValueError, match="required in staging and production"):
             PaymentRepository(database)
     finally:
         get_settings.cache_clear()

@@ -10,7 +10,7 @@ class PhoneNumberCipher:
 
     def __init__(self, key: str | None, *, required: bool = False) -> None:
         if required and not key:
-            raise ValueError("FRINGEPAY_PII_ENCRYPTION_KEY is required in production")
+            raise ValueError("FRINGEPAY_PII_ENCRYPTION_KEY is required in staging and production")
         try:
             self._fernet = Fernet(key.encode("ascii")) if key else None
         except (ValueError, UnicodeEncodeError) as exc:
