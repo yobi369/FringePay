@@ -5,7 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
+import platform
 import time
+from contextlib import suppress
+from datetime import UTC, datetime
+from uuid import uuid4
 
 from fringepay.config import get_settings
 from fringepay.domain import PaymentStatus
@@ -113,11 +118,33 @@ async def reconcile_daraja_statuses(
     return reconciled
 
 
+async def _heartbeat_loop(
+    repository: PaymentRepository,
+    worker_id: str,
+    hostname: str,
+    process_id: int,
+    started_at: datetime,
+    interval_seconds: float,
+) -> None:
+    """Refresh worker liveness independently of payment dispatch activity."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        await repository.record_worker_heartbeat(
+            worker_id, hostname, process_id, started_at
+        )
+
+
 async def run_worker(poll_interval_seconds: float = 1.0) -> None:
     settings = get_settings()
     validate_provider_settings(settings)
     database = Database(settings.database_url)
+    repository = None
     provider = None
+    heartbeat_task = None
+    worker_id = str(uuid4())
+    hostname = platform.node() or "unknown"
+    process_id = os.getpid()
+    started_at = datetime.now(UTC)
     try:
         if settings.environment != "production":
             await database.create_schema()
@@ -125,6 +152,20 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
             await database.verify_schema_revision(LATEST_SCHEMA_REVISION)
         repository = PaymentRepository(database)
         provider = build_provider(settings)
+        await repository.record_worker_heartbeat(
+            worker_id, hostname, process_id, started_at
+        )
+        heartbeat_task = asyncio.create_task(
+            _heartbeat_loop(
+                repository,
+                worker_id,
+                hostname,
+                process_id,
+                started_at,
+                interval_seconds=10.0,
+            ),
+            name="fringepay-worker-heartbeat",
+        )
         last_reconcile = 0.0
         while True:
             did_work = await dispatch_one(repository, provider)
@@ -135,6 +176,17 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
             if not did_work:
                 await asyncio.sleep(poll_interval_seconds)
     finally:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+        if repository is not None:
+            try:
+                await repository.record_worker_heartbeat(
+                    worker_id, hostname, process_id, started_at, stopped=True
+                )
+            except Exception:
+                logger.exception("Unable to persist worker shutdown heartbeat")
         close_provider = getattr(provider, "aclose", None)
         if close_provider is not None:
             await close_provider()
