@@ -58,6 +58,12 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "fringepay-admin", "worker-status", "--stale-after-seconds", "45"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
 volumes:
   fringepay_postgres_data:
