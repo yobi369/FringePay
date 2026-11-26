@@ -256,7 +256,7 @@ def test_production_repository_requires_pii_encryption_key(
     get_settings.cache_clear()
     database = Database(f"sqlite+aiosqlite:///{tmp_path / 'production-pii.db'}")
     try:
-        with pytest.raises(ValueError, match="required in production"):
+        with pytest.raises(ValueError, match="required in staging and production"):
             PaymentRepository(database)
     finally:
         get_settings.cache_clear()
