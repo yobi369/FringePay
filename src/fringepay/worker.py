@@ -129,9 +129,12 @@ async def _heartbeat_loop(
     """Refresh worker liveness independently of payment dispatch activity."""
     while True:
         await asyncio.sleep(interval_seconds)
-        await repository.record_worker_heartbeat(
-            worker_id, hostname, process_id, started_at
-        )
+        try:
+            await repository.record_worker_heartbeat(
+                worker_id, hostname, process_id, started_at
+            )
+        except Exception:
+            logger.exception("Worker heartbeat update failed; will retry")
 
 
 async def run_worker(poll_interval_seconds: float = 1.0) -> None:
