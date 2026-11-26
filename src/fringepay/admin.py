@@ -47,6 +47,40 @@ async def revoke_api_key(tenant_id: str, key_prefix: str) -> None:
         await database.close()
 
 
+async def change_tenant_status(
+    tenant_id: str, new_status: str, actor: str, reason: str
+) -> None:
+    database = Database(get_settings().database_url)
+    try:
+        repository = PaymentRepository(database)
+        changed = await repository.set_tenant_status(
+            tenant_id, new_status, actor, reason
+        )
+        if changed:
+            print(f"Tenant {tenant_id} status changed to {new_status}.")
+        else:
+            print(f"Tenant {tenant_id} is already {new_status}; no change recorded.")
+    finally:
+        await database.close()
+
+
+async def show_tenant_status(tenant_id: str) -> None:
+    database = Database(get_settings().database_url)
+    try:
+        repository = PaymentRepository(database)
+        snapshot = await repository.tenant_status_snapshot(tenant_id)
+        print(f"Tenant: {snapshot['name']} ({snapshot['tenant_id']})")
+        print(f"Status: {snapshot['status']}")
+        print("Recent status audit events:")
+        for event in snapshot["history"]:
+            print(
+                f"- {event['previous_status']} -> {event['new_status']} "
+                f"at {event['changed_at']} by {event['actor']}: {event['reason']}"
+            )
+    finally:
+        await database.close()
+
+
 async def worker_status(stale_after_seconds: int = 45) -> int:
     """Report worker liveness for deployment health checks and operators."""
     if stale_after_seconds < 1:
@@ -135,6 +169,19 @@ def main() -> None:
     revoke.add_argument("--tenant-id", required=True)
     revoke.add_argument("--key-prefix", required=True)
 
+    suspend = commands.add_parser("suspend-tenant")
+    suspend.add_argument("--tenant-id", required=True)
+    suspend.add_argument("--actor", required=True)
+    suspend.add_argument("--reason", required=True)
+
+    activate = commands.add_parser("activate-tenant")
+    activate.add_argument("--tenant-id", required=True)
+    activate.add_argument("--actor", required=True)
+    activate.add_argument("--reason", required=True)
+
+    tenant = commands.add_parser("tenant-status")
+    tenant.add_argument("--tenant-id", required=True)
+
     worker = commands.add_parser("worker-status")
     worker.add_argument("--stale-after-seconds", type=int, default=45)
 
@@ -148,6 +195,16 @@ def main() -> None:
         asyncio.run(issue_api_key(args.tenant_id, args.label))
     elif args.command == "revoke-api-key":
         asyncio.run(revoke_api_key(args.tenant_id, args.key_prefix))
+    elif args.command == "suspend-tenant":
+        asyncio.run(
+            change_tenant_status(args.tenant_id, "suspended", args.actor, args.reason)
+        )
+    elif args.command == "activate-tenant":
+        asyncio.run(
+            change_tenant_status(args.tenant_id, "active", args.actor, args.reason)
+        )
+    elif args.command == "tenant-status":
+        asyncio.run(show_tenant_status(args.tenant_id))
     elif args.command == "worker-status":
         raise SystemExit(asyncio.run(worker_status(args.stale_after_seconds)))
     elif args.command == "queue-status":
