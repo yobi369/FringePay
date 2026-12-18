@@ -1841,6 +1841,49 @@ class PaymentRepository:
         return api_key
 
 
+    async def issue_api_key_with_audit(
+        self, tenant_id: str, label: str, actor: str, reason: str
+    ) -> str:
+        """Issue a credential and record its operator audit event atomically."""
+        if not label.strip() or len(label) > 64:
+            raise ValueError("API key label must contain 1 to 64 characters")
+        if not actor.strip() or len(actor) > 128:
+            raise ValueError("audit actor must contain 1 to 128 characters")
+        if not reason.strip() or len(reason) > 256:
+            raise ValueError("audit reason must contain 1 to 256 characters")
+        api_key = "fp_test_" + secrets.token_urlsafe(32)
+        credential_id = str(uuid4())
+        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.scalar(
+                    select(TenantRow).where(TenantRow.id == tenant_id).with_for_update()
+                )
+                if tenant is None:
+                    raise KeyError("tenant not found")
+                if tenant.status != "active":
+                    raise ValueError("cannot issue an API key for an inactive tenant")
+                session.add(
+                    ApiCredentialRow(
+                        id=credential_id,
+                        tenant_id=tenant_id,
+                        key_prefix=api_key[:24],
+                        key_hash=key_hash,
+                        label=label.strip(),
+                    )
+                )
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential_id,
+                        action="issued",
+                        actor=actor.strip(),
+                        reason=reason.strip(),
+                    )
+                )
+        return api_key
+
     async def rotate_api_key(
         self, tenant_id: str, current_api_key: str, label: str
     ) -> str:
