@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     sandbox_webhook_secret: str | None = None
     webhook_secret_encryption_key: str | None = None
     webhook_tolerance_seconds: int = 300
+    operator_api_token: str | None = None
     pii_encryption_key: str | None = None
     default_provider: str = "sandbox"
     daraja_environment: str = "sandbox"
