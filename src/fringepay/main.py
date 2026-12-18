@@ -13,7 +13,7 @@ from fringepay.persistence import Database, PaymentRepository
 from fringepay.provider_factory import validate_provider_settings
 from fringepay.webhook_delivery_api import router as webhook_delivery_router
 
-LATEST_SCHEMA_REVISION = "0013_webhook_secret_rotation"
+LATEST_SCHEMA_REVISION = "0014_api_credential_audit"
 
 
 @asynccontextmanager
