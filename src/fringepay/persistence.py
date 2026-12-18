@@ -562,6 +562,10 @@ class PaymentRepository:
                 row.status = updated.status.value
                 row.provider_reference = provider_reference
                 row.updated_at = datetime.now(UTC)
+                if current.status is not updated.status:
+                    await self._enqueue_merchant_webhook_deliveries(
+                        session, row, current.status.value, updated.status.value
+                    )
                 await session.flush()
                 return replace(updated, provider_reference=provider_reference)
 
@@ -941,6 +945,13 @@ class PaymentRepository:
                 tenant = await session.get(TenantRow, tenant_id)
                 if tenant is None or tenant.status != "active":
                     raise ValueError("active tenant not found")
+                endpoint_count = await session.scalar(
+                    select(func.count()).select_from(MerchantWebhookEndpointRow).where(
+                        MerchantWebhookEndpointRow.tenant_id == tenant_id
+                    )
+                )
+                if int(endpoint_count or 0) >= 10:
+                    raise ValueError("tenant webhook endpoint limit reached")
                 session.add(
                     MerchantWebhookEndpointRow(
                         id=endpoint_id, tenant_id=tenant_id, url=url,
@@ -974,8 +985,21 @@ class PaymentRepository:
                 ))
                 if row is None or not row.enabled:
                     return False
+                now = datetime.now(UTC)
                 row.enabled = False
-                row.disabled_at = datetime.now(UTC)
+                row.disabled_at = now
+                await session.execute(
+                    update(MerchantWebhookDeliveryRow)
+                    .where(
+                        MerchantWebhookDeliveryRow.endpoint_id == endpoint_id,
+                        MerchantWebhookDeliveryRow.status.in_(("pending", "retry")),
+                    )
+                    .values(
+                        status="cancelled",
+                        last_error_code="endpoint_disabled",
+                        updated_at=now,
+                    )
+                )
                 return True
 
     @staticmethod
@@ -1096,9 +1120,22 @@ class PaymentRepository:
                 if delivery is None:
                     return
                 endpoint = await session.get(MerchantWebhookEndpointRow, delivery.endpoint_id)
+                now = datetime.now(UTC)
                 if endpoint is not None and endpoint.enabled:
                     endpoint.enabled = False
-                    endpoint.disabled_at = datetime.now(UTC)
+                    endpoint.disabled_at = now
+                    await session.execute(
+                        update(MerchantWebhookDeliveryRow)
+                        .where(
+                            MerchantWebhookDeliveryRow.endpoint_id == endpoint.id,
+                            MerchantWebhookDeliveryRow.status.in_(("pending", "retry")),
+                        )
+                        .values(
+                            status="cancelled",
+                            last_error_code="endpoint_gone",
+                            updated_at=now,
+                        )
+                    )
                 if delivery.status == "processing":
                     delivery.status = "dead_letter"
                     delivery.last_error_code = "endpoint_gone"
