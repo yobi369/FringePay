@@ -1868,6 +1868,16 @@ class PaymentRepository:
                     raise ValueError("current API key is no longer active")
                 credential.revoked_at = datetime.now(UTC)
                 session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential.id,
+                        action="rotated",
+                        actor=f"api_key:{current_prefix}",
+                        reason="Credential rotated via authenticated API request",
+                    )
+                )
+                session.add(
                     ApiCredentialRow(
                         id=str(uuid4()),
                         tenant_id=tenant_id,
