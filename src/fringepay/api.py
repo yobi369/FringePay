@@ -97,6 +97,40 @@ class OperatorApiKeyIssueBody(BaseModel):
 operator_router = APIRouter(prefix="/operator", tags=["operator administration"])
 
 
+@operator_router.post(
+    "/tenants/{tenant_id}/api-keys/{credential_id}/revoke"
+)
+async def operator_revoke_api_key(
+    tenant_id: str,
+    credential_id: str,
+    body: ApiKeyRevokeBody,
+    request: Request,
+    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
+) -> dict[str, str | bool]:
+    """Revoke a tenant credential through the separately authenticated control plane."""
+    configured_token = get_settings().operator_api_token
+    if not configured_token:
+        raise HTTPException(status_code=503, detail="operator API is not configured")
+    if operator_token is None or not secrets.compare_digest(
+        operator_token, configured_token
+    ):
+        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        revoked = await repository.revoke_api_key_by_id(
+            tenant_id,
+            credential_id,
+            None,
+            "operator-token",
+            body.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not revoked:
+        raise HTTPException(status_code=404, detail="API key not found")
+    return {"revoked": True, "credential_id": credential_id}
+
+
 @operator_router.post("/tenants/{tenant_id}/api-keys", status_code=201)
 async def operator_issue_api_key(
     tenant_id: str,
