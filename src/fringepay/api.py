@@ -34,6 +34,7 @@ async def require_api_key(
     if tenant_id is None:
         raise HTTPException(status_code=401, detail="invalid or missing API key")
     request.state.tenant_id = tenant_id
+    request.state.api_key = api_key
 
 
 router = APIRouter(
@@ -41,6 +42,10 @@ router = APIRouter(
     tags=["payments"],
     dependencies=[Depends(require_api_key)],
 )
+
+
+class ApiKeyRotationBody(BaseModel):
+    label: str = Field(min_length=1, max_length=64)
 
 
 class CreatePaymentBody(BaseModel):
@@ -77,6 +82,35 @@ class PaymentListResponse(BaseModel):
     limit: int
     offset: int
     total: int
+
+
+api_key_router = APIRouter(
+    prefix="/api-keys",
+    tags=["API credentials"],
+    dependencies=[Depends(require_api_key)],
+)
+
+
+@api_key_router.post("/rotate")
+async def rotate_api_key(
+    body: ApiKeyRotationBody, request: Request
+) -> dict[str, str | bool]:
+    """Atomically replace the credential used for this authenticated request."""
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        replacement = await repository.rotate_api_key(
+            request.state.tenant_id,
+            request.state.api_key,
+            body.label,
+        )
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "rotated": True,
+        "api_key": replacement,
+        "key_prefix": replacement[:24],
+        "message": "Store this key securely; it will not be shown again.",
+    }
 
 
 @router.post("", response_model=PaymentResponse, status_code=status.HTTP_202_ACCEPTED)
