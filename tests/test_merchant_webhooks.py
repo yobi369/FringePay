@@ -13,8 +13,8 @@ from sqlalchemy import select
 
 from fringepay.config import get_settings
 from fringepay.delivery import deliver_one
-from fringepay.main import app
 from fringepay.domain import Money, PaymentStatus
+from fringepay.main import app
 from fringepay.persistence import (
     Database,
     MerchantWebhookDeliveryRow,
