@@ -1942,13 +1942,20 @@ class PaymentRepository:
         return replacement
 
     async def list_api_keys(
-        self, tenant_id: str, current_api_key: str, limit: int = 100
+        self, tenant_id: str, current_api_key: str | None, limit: int = 100
     ) -> list[dict[str, object]]:
         """List safe credential metadata for the authenticated tenant only."""
         if limit < 1 or limit > 100:
             raise ValueError("API key list limit must be between 1 and 100")
-        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        current_hash = (
+            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+            if current_api_key is not None
+            else None
+        )
         async with self.database.sessions() as session:
+            tenant = await session.get(TenantRow, tenant_id)
+            if tenant is None:
+                raise KeyError("tenant not found")
             credentials = (
                 await session.scalars(
                     select(ApiCredentialRow)
@@ -1964,8 +1971,10 @@ class PaymentRepository:
                     "label": credential.label,
                     "created_at": credential.created_at,
                     "revoked_at": credential.revoked_at,
-                    "is_current": hmac.compare_digest(
-                        credential.key_hash, current_hash
+                    "is_current": (
+                        hmac.compare_digest(credential.key_hash, current_hash)
+                        if current_hash is not None
+                        else None
                     ),
                 }
                 for credential in credentials
@@ -1975,7 +1984,7 @@ class PaymentRepository:
         self,
         tenant_id: str,
         credential_id: str,
-        current_api_key: str,
+        current_api_key: str | None,
         actor: str,
         reason: str,
     ) -> bool:
@@ -1984,7 +1993,11 @@ class PaymentRepository:
             raise ValueError("audit actor must contain 1 to 128 characters")
         if not reason.strip() or len(reason) > 256:
             raise ValueError("audit reason must contain 1 to 256 characters")
-        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        current_hash = (
+            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+            if current_api_key is not None
+            else None
+        )
         async with self.database.sessions() as session:
             async with session.begin():
                 credential = await session.scalar(
@@ -1997,7 +2010,9 @@ class PaymentRepository:
                 )
                 if credential is None:
                     return False
-                if hmac.compare_digest(credential.key_hash, current_hash):
+                if current_hash is not None and hmac.compare_digest(
+                    credential.key_hash, current_hash
+                ):
                     raise ValueError(
                         "cannot revoke the credential used for this request; use rotation"
                     )
@@ -2023,6 +2038,9 @@ class PaymentRepository:
         if limit < 1 or limit > 100:
             raise ValueError("API key audit limit must be between 1 and 100")
         async with self.database.sessions() as session:
+            tenant = await session.get(TenantRow, tenant_id)
+            if tenant is None:
+                raise KeyError("tenant not found")
             events = (
                 await session.scalars(
                     select(ApiCredentialEventRow)
