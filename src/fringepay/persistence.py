@@ -303,6 +303,7 @@ class MerchantWebhookDeliveryRow(Base):
             ondelete="RESTRICT",
         ),
         UniqueConstraint("endpoint_id", "event_id", name="uq_merchant_webhook_endpoint_event"),
+        UniqueConstraint("tenant_id", "id", name="uq_webhook_deliveries_tenant_id"),
         Index("ix_merchant_webhook_deliveries_due", "status", "available_at"),
     )
 
