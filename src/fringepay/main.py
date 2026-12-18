@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy import text
 
-from fringepay.api import api_key_router, router as payments_router, webhook_router
+from fringepay.api import api_key_router, webhook_router
+from fringepay.api import router as payments_router
 from fringepay.config import get_settings
 from fringepay.merchant_webhooks import router as merchant_webhook_router
 from fringepay.persistence import Database, PaymentRepository
