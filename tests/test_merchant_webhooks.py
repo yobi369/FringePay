@@ -174,3 +174,31 @@ async def test_outbound_signature_is_timestamp_bound() -> None:
         verify_hmac_webhook(
             "wrong-secret", header, body, now=1_800_000_000
         )
+
+
+@pytest.mark.asyncio
+async def test_webhook_url_validator_rejects_http_local_and_ip_literals() -> None:
+    from fringepay.webhooks import validate_webhook_url
+
+    for url in (
+        "http://merchant.example/events",
+        "https://localhost/events",
+        "https://127.0.0.1/events",
+        "https://merchant.example:8443/events",
+        "https://user:pass@merchant.example/events",
+    ):
+        with pytest.raises(ValueError):
+            await validate_webhook_url(url)
+
+
+@pytest.mark.asyncio
+async def test_webhook_url_validator_rejects_private_dns_results(monkeypatch) -> None:
+    import socket
+    from fringepay.webhooks import validate_webhook_url
+
+    def private_resolution(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.12", 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", private_resolution)
+    with pytest.raises(ValueError, match="non-public"):
+        await validate_webhook_url("https://merchant.example/events")
