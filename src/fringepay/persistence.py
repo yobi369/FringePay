@@ -694,9 +694,15 @@ class PaymentRepository:
                         raise RuntimeError("outbox event has no payment")
                     event.locked_at = None
                     event.updated_at = now
-                    if payment.status == PaymentStatus.PENDING.value and payment.provider != "sandbox":
+                    if (
+                        payment.status == PaymentStatus.PENDING.value
+                        and payment.provider != "sandbox"
+                    ):
                         await self._enqueue_merchant_webhook_deliveries(
-                            session, payment, PaymentStatus.PENDING.value, PaymentStatus.PROCESSING.value
+                            session,
+                            payment,
+                            PaymentStatus.PENDING.value,
+                            PaymentStatus.PROCESSING.value,
                         )
                     if payment.provider == "sandbox":
                         event.status = "retry"
