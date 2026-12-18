@@ -760,7 +760,10 @@ class PaymentRepository:
                     payment.updated_at = datetime.now(UTC)
                 if payment.status == PaymentStatus.PENDING.value:
                     await self._enqueue_merchant_webhook_deliveries(
-                        session, payment, PaymentStatus.PENDING.value, PaymentStatus.PROCESSING.value
+                        session,
+                        payment,
+                        PaymentStatus.PENDING.value,
+                        PaymentStatus.PROCESSING.value,
                     )
                 event.status = "unknown"
                 event.locked_at = None
