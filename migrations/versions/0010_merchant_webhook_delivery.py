@@ -22,6 +22,9 @@ def upgrade() -> None:
         sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("disabled_at", sa.DateTime(timezone=True), nullable=True),
+        sa.UniqueConstraint(
+            "tenant_id", "id", name="uq_webhook_endpoints_tenant_id"
+        ),
     )
     op.create_index(
         "ix_merchant_webhook_endpoints_tenant_enabled",
@@ -54,6 +57,16 @@ def upgrade() -> None:
         sa.Column("last_error_code", sa.String(length=64), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "endpoint_id"],
+            ["merchant_webhook_endpoints.tenant_id", "merchant_webhook_endpoints.id"],
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["tenant_id", "payment_id"],
+            ["payments.tenant_id", "payments.id"],
+            ondelete="RESTRICT",
+        ),
         sa.UniqueConstraint(
             "endpoint_id", "event_id", name="uq_merchant_webhook_endpoint_event"
         ),
