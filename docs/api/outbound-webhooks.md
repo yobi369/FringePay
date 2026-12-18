@@ -97,3 +97,8 @@ All delivery-management routes require the tenant API key.
 - `POST /v1/webhook-deliveries/{delivery_id}/replay` requeues a dead-letter delivery only if its endpoint is still enabled.
 
 Replay preserves the original event ID and payload so merchant receivers can deduplicate it as the same logical event. The attempt counter resets for the new delivery run and `replay_count` increments. Replay is not available for delivered, cancelled, pending, or processing deliveries. Delivery records and their original creation timestamps are retained.
+
+
+## Per-attempt audit history
+
+The delivery detail response includes an `attempt_history` array ordered by attempt number. Each record includes its outcome, HTTP response status when available, normalized error code, start time, and finish time. Records are append-only: retries and manual replays create new attempt records rather than overwriting earlier outcomes. This history is retained with the delivery and is tenant-scoped.
