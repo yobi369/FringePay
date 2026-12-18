@@ -1,6 +1,6 @@
 """Merchant-managed outbound webhook endpoint API."""
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from fringepay.api import require_api_key
