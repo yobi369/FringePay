@@ -38,6 +38,7 @@ def test_initial_migration_creates_expected_tables(
             "settlement_records",
             "worker_heartbeats",
             "tenant_status_events",
+            "api_credential_events",
             "alembic_version",
         }
         assert expected <= table_names
