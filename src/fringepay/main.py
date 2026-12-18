@@ -5,15 +5,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy import text
 
+from fringepay.api import api_key_router, operator_router, webhook_router
 from fringepay.api import router as payments_router
-from fringepay.api import webhook_router
 from fringepay.config import get_settings
-from fringepay.persistence import (
-    LATEST_SCHEMA_REVISION,
-    Database,
-    PaymentRepository,
-)
+from fringepay.merchant_webhooks import router as merchant_webhook_router
+from fringepay.persistence import Database, PaymentRepository
 from fringepay.provider_factory import validate_provider_settings
+from fringepay.webhook_delivery_api import router as webhook_delivery_router
+
+LATEST_SCHEMA_REVISION = "0014_api_credential_audit"
 
 
 @asynccontextmanager
@@ -73,4 +73,8 @@ async def api_status() -> dict[str, str]:
 
 
 app.include_router(payments_router, prefix=settings.api_prefix)
+app.include_router(api_key_router, prefix=settings.api_prefix)
+app.include_router(operator_router, prefix=settings.api_prefix)
 app.include_router(webhook_router, prefix=settings.api_prefix)
+app.include_router(merchant_webhook_router, prefix=settings.api_prefix)
+app.include_router(webhook_delivery_router, prefix=settings.api_prefix)
