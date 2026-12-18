@@ -319,6 +319,7 @@ class MerchantWebhookDeliveryRow(Base):
     payload: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    replay_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     available_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
@@ -1167,6 +1168,87 @@ class PaymentRepository:
                     row.last_error_code = "delivery_lease_expired"
                     row.updated_at = now
                 return len(rows)
+
+    async def list_webhook_deliveries(
+        self, tenant_id: str, *, endpoint_id: str | None = None,
+        delivery_status: str | None = None, limit: int = 50, offset: int = 0,
+    ) -> dict[str, object]:
+        """Return paginated delivery metadata scoped to the authenticated tenant."""
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("limit must be 1..100 and offset must be non-negative")
+        filters = [MerchantWebhookDeliveryRow.tenant_id == tenant_id]
+        if endpoint_id is not None:
+            filters.append(MerchantWebhookDeliveryRow.endpoint_id == endpoint_id)
+        if delivery_status is not None:
+            filters.append(MerchantWebhookDeliveryRow.status == delivery_status)
+        async with self.database.sessions() as session:
+            total = await session.scalar(
+                select(func.count()).select_from(MerchantWebhookDeliveryRow).where(*filters)
+            )
+            rows = (await session.scalars(
+                select(MerchantWebhookDeliveryRow).where(*filters)
+                .order_by(MerchantWebhookDeliveryRow.created_at.desc(), MerchantWebhookDeliveryRow.id)
+                .offset(offset).limit(limit)
+            )).all()
+            return {
+                "items": [self._webhook_delivery_metadata(row) for row in rows],
+                "total": int(total or 0), "limit": limit, "offset": offset,
+            }
+
+    async def get_webhook_delivery(
+        self, tenant_id: str, delivery_id: str
+    ) -> dict[str, object] | None:
+        """Read one delivery without exposing payload secrets or another tenant's data."""
+        async with self.database.sessions() as session:
+            row = await session.scalar(select(MerchantWebhookDeliveryRow).where(
+                MerchantWebhookDeliveryRow.id == delivery_id,
+                MerchantWebhookDeliveryRow.tenant_id == tenant_id,
+            ))
+            if row is None:
+                return None
+            endpoint = await session.get(MerchantWebhookEndpointRow, row.endpoint_id)
+            return {
+                **self._webhook_delivery_metadata(row),
+                "endpoint_url": endpoint.url if endpoint else None,
+                "payload": json.loads(row.payload),
+            }
+
+    @staticmethod
+    def _webhook_delivery_metadata(row: MerchantWebhookDeliveryRow) -> dict[str, object]:
+        return {
+            "id": row.id, "endpoint_id": row.endpoint_id, "payment_id": row.payment_id,
+            "event_id": row.event_id, "event_type": row.event_type, "status": row.status,
+            "attempts": row.attempts, "replay_count": row.replay_count,
+            "available_at": row.available_at, "response_status": row.response_status,
+            "last_error_code": row.last_error_code, "created_at": row.created_at,
+            "updated_at": row.updated_at,
+        }
+
+    async def replay_webhook_delivery(self, tenant_id: str, delivery_id: str) -> bool:
+        """Requeue a dead-letter delivery, preserving its event ID for receiver deduplication."""
+        async with self.database.sessions() as session:
+            async with session.begin():
+                row = await session.scalar(select(MerchantWebhookDeliveryRow).where(
+                    MerchantWebhookDeliveryRow.id == delivery_id,
+                    MerchantWebhookDeliveryRow.tenant_id == tenant_id,
+                ).with_for_update())
+                if row is None or row.status != "dead_letter":
+                    return False
+                endpoint = await session.scalar(select(MerchantWebhookEndpointRow).where(
+                    MerchantWebhookEndpointRow.id == row.endpoint_id,
+                    MerchantWebhookEndpointRow.tenant_id == tenant_id,
+                ))
+                if endpoint is None or not endpoint.enabled:
+                    return False
+                row.status = "pending"
+                row.attempts = 0
+                row.replay_count += 1
+                row.available_at = datetime.now(UTC)
+                row.locked_at = None
+                row.response_status = None
+                row.last_error_code = None
+                row.updated_at = datetime.now(UTC)
+                return True
 
     async def reconcile_settlement(
         self,
