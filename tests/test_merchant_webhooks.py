@@ -142,6 +142,9 @@ async def test_transient_http_failure_is_scheduled_for_retry(
         return None
 
     monkeypatch.setattr(delivery_module, "validate_webhook_url", allow_test_destination)
+    await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/events"
+    )
     payment, _ = await webhook_repository.reserve(
         CreatePayment(Money(1000, "KES"), "delivery-retry-order"),
         "delivery-retry-key",
