@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from fringepay.config import get_settings
+from fringepay.config import Settings, get_settings
 from fringepay.main import app
 from fringepay.persistence import Database, PaymentRepository
 
@@ -259,3 +259,61 @@ def test_operator_inventory_and_audit_are_operator_only_and_tenant_scoped(
             assert missing.status_code == 404
     finally:
         get_settings.cache_clear()
+
+
+
+def test_named_operator_tokens_record_authenticated_identity(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "named-operator-tokens.db"
+    monkeypatch.setenv(
+        "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
+    )
+    monkeypatch.delenv("FRINGEPAY_OPERATOR_API_TOKEN", raising=False)
+    monkeypatch.setenv(
+        "FRINGEPAY_OPERATOR_API_TOKENS",
+        """{
+            "alice": "alice-operator-secret-that-is-at-least-32-chars",
+            "bob": "bob-operator-secret-that-is-at-least-32-chars"
+        }""",
+    )
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            headers = {
+                "X-Operator-Token": "alice-operator-secret-that-is-at-least-32-chars"
+            }
+            issued = client.post(
+                "/v1/operator/tenants/local/api-keys",
+                headers=headers,
+                json={"label": "named-operator-test", "reason": "Identity audit test"},
+            )
+            assert issued.status_code == 201
+            history = client.get(
+                "/v1/api-keys/audit",
+                headers={"X-API-Key": "local-development-key"},
+            )
+            assert history.status_code == 200
+            assert history.json()["items"][0]["actor"] == "alice"
+
+            denied = client.get(
+                "/v1/operator/tenants/local/api-keys",
+                headers={"X-Operator-Token": "unknown-operator-token"},
+            )
+            assert denied.status_code == 401
+    finally:
+        get_settings.cache_clear()
+
+
+def test_operator_token_map_rejects_weak_or_duplicate_tokens() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(operator_api_tokens={"alice": "too-short"})
+    with pytest.raises(ValidationError):
+        Settings(
+            operator_api_tokens={
+                "alice": "same-operator-secret-that-is-at-least-32-chars",
+                "bob": "same-operator-secret-that-is-at-least-32-chars",
+            }
+        )
