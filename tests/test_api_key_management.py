@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from fringepay.config import get_settings
+from fringepay.config import Settings, get_settings
 from fringepay.main import app
 from fringepay.persistence import Database, PaymentRepository
 
@@ -203,3 +203,117 @@ def test_operator_can_revoke_tenant_key_with_audited_reason(
             assert event["reason"] == payload["reason"]
     finally:
         get_settings.cache_clear()
+
+
+
+def test_operator_inventory_and_audit_are_operator_only_and_tenant_scoped(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "operator-key-inventory.db"
+    monkeypatch.setenv(
+        "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
+    )
+    monkeypatch.setenv(
+        "FRINGEPAY_OPERATOR_API_TOKEN", "operator-test-secret-that-is-at-least-32-chars"
+    )
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            operator_headers = {
+                "X-Operator-Token": "operator-test-secret-that-is-at-least-32-chars"
+            }
+            issued = client.post(
+                "/v1/operator/tenants/local/api-keys",
+                headers=operator_headers,
+                json={"label": "inventory-test", "reason": "Provision inventory test"},
+            )
+            assert issued.status_code == 201
+
+            keys_url = "/v1/operator/tenants/local/api-keys"
+            audit_url = "/v1/operator/tenants/local/api-keys/audit"
+            denied = client.get(keys_url)
+            assert denied.status_code == 401
+            denied_audit = client.get(audit_url, headers={"X-Operator-Token": "wrong"})
+            assert denied_audit.status_code == 401
+
+            listed = client.get(keys_url, headers=operator_headers)
+            assert listed.status_code == 200
+            assert listed.json()["count"] == 2
+            item = next(
+                value for value in listed.json()["items"]
+                if value["key_prefix"] == issued.json()["key_prefix"]
+            )
+            assert item["is_current"] is None
+            assert "key_hash" not in item
+            assert "api_key" not in item
+
+            history = client.get(audit_url, headers=operator_headers)
+            assert history.status_code == 200
+            assert history.json()["count"] == 1
+            assert history.json()["items"][0]["action"] == "issued"
+
+            missing = client.get(
+                "/v1/operator/tenants/not-a-tenant/api-keys",
+                headers=operator_headers,
+            )
+            assert missing.status_code == 404
+    finally:
+        get_settings.cache_clear()
+
+
+
+def test_named_operator_tokens_record_authenticated_identity(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "named-operator-tokens.db"
+    monkeypatch.setenv(
+        "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
+    )
+    monkeypatch.delenv("FRINGEPAY_OPERATOR_API_TOKEN", raising=False)
+    monkeypatch.setenv(
+        "FRINGEPAY_OPERATOR_API_TOKENS",
+        """{
+            "alice": "alice-operator-secret-that-is-at-least-32-chars",
+            "bob": "bob-operator-secret-that-is-at-least-32-chars"
+        }""",
+    )
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            headers = {
+                "X-Operator-Token": "alice-operator-secret-that-is-at-least-32-chars"
+            }
+            issued = client.post(
+                "/v1/operator/tenants/local/api-keys",
+                headers=headers,
+                json={"label": "named-operator-test", "reason": "Identity audit test"},
+            )
+            assert issued.status_code == 201
+            history = client.get(
+                "/v1/api-keys/audit",
+                headers={"X-API-Key": "local-development-key"},
+            )
+            assert history.status_code == 200
+            assert history.json()["items"][0]["actor"] == "alice"
+
+            denied = client.get(
+                "/v1/operator/tenants/local/api-keys",
+                headers={"X-Operator-Token": "unknown-operator-token"},
+            )
+            assert denied.status_code == 401
+    finally:
+        get_settings.cache_clear()
+
+
+def test_operator_token_map_rejects_weak_or_duplicate_tokens() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(operator_api_tokens={"alice": "too-short"})
+    with pytest.raises(ValidationError):
+        Settings(
+            operator_api_tokens={
+                "alice": "same-operator-secret-that-is-at-least-32-chars",
+                "bob": "same-operator-secret-that-is-at-least-32-chars",
+            }
+        )

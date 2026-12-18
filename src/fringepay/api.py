@@ -94,7 +94,67 @@ class OperatorApiKeyIssueBody(BaseModel):
     reason: str = Field(min_length=1, max_length=256)
 
 
-operator_router = APIRouter(prefix="/operator", tags=["operator administration"])
+async def require_operator_token(
+    request: Request,
+    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
+) -> None:
+    """Authenticate a named operator credential and attach its audit identity."""
+    settings = get_settings()
+    if not settings.operator_api_token and not settings.operator_api_tokens:
+        raise HTTPException(status_code=503, detail="operator API is not configured")
+    if operator_token is None:
+        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+
+    matched_operator: str | None = None
+    for operator_id, configured_token in settings.operator_api_tokens.items():
+        if secrets.compare_digest(operator_token, configured_token):
+            matched_operator = operator_id
+    if (
+        matched_operator is None
+        and settings.operator_api_token
+        and secrets.compare_digest(operator_token, settings.operator_api_token)
+    ):
+        matched_operator = "operator-token"
+    if matched_operator is None:
+        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+    request.state.operator_id = matched_operator
+
+
+operator_router = APIRouter(
+    prefix="/operator",
+    tags=["operator administration"],
+    dependencies=[Depends(require_operator_token)],
+)
+
+
+@operator_router.get("/tenants/{tenant_id}/api-keys")
+async def operator_list_api_keys(
+    tenant_id: str,
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> dict[str, object]:
+    """List safe credential metadata for a tenant; never return key material."""
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        keys = await repository.list_api_keys(tenant_id, None, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="tenant not found") from exc
+    return {"items": keys, "count": len(keys), "limit": limit}
+
+
+@operator_router.get("/tenants/{tenant_id}/api-keys/audit")
+async def operator_list_api_key_audit(
+    tenant_id: str,
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> dict[str, object]:
+    """Read a tenant's credential lifecycle audit history."""
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        events = await repository.api_key_audit_history(tenant_id, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="tenant not found") from exc
+    return {"items": events, "count": len(events), "limit": limit}
 
 
 @operator_router.post(
@@ -105,23 +165,15 @@ async def operator_revoke_api_key(
     credential_id: str,
     body: ApiKeyRevokeBody,
     request: Request,
-    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
 ) -> dict[str, str | bool]:
-    """Revoke a tenant credential through the separately authenticated control plane."""
-    configured_token = get_settings().operator_api_token
-    if not configured_token:
-        raise HTTPException(status_code=503, detail="operator API is not configured")
-    if operator_token is None or not secrets.compare_digest(
-        operator_token, configured_token
-    ):
-        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+    """Revoke a tenant credential through the authenticated operator control plane."""
     repository: PaymentRepository = request.app.state.repository
     try:
         revoked = await repository.revoke_api_key_by_id(
             tenant_id,
             credential_id,
             None,
-            "operator-token",
+            request.state.operator_id,
             body.reason,
         )
     except ValueError as exc:
@@ -136,20 +188,12 @@ async def operator_issue_api_key(
     tenant_id: str,
     body: OperatorApiKeyIssueBody,
     request: Request,
-    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
 ) -> dict[str, str | bool]:
-    """Issue a tenant API key using the separately configured operator credential."""
-    configured_token = get_settings().operator_api_token
-    if not configured_token:
-        raise HTTPException(status_code=503, detail="operator API is not configured")
-    if operator_token is None or not secrets.compare_digest(
-        operator_token, configured_token
-    ):
-        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+    """Issue a tenant API key using the authenticated operator identity."""
     repository: PaymentRepository = request.app.state.repository
     try:
         api_key = await repository.issue_api_key_with_audit(
-            tenant_id, body.label, "operator-token", body.reason
+            tenant_id, body.label, request.state.operator_id, body.reason
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="tenant not found") from exc
