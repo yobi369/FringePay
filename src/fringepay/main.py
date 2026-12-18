@@ -7,8 +7,8 @@ from sqlalchemy import text
 
 from fringepay.api import router as payments_router
 from fringepay.api import webhook_router
-from fringepay.merchant_webhooks import router as merchant_webhook_router
 from fringepay.config import get_settings
+from fringepay.merchant_webhooks import router as merchant_webhook_router
 from fringepay.persistence import (
     LATEST_SCHEMA_REVISION,
     Database,
