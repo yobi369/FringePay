@@ -121,9 +121,10 @@ async def list_webhook_endpoints(request: Request) -> dict[str, object]:
 )
 async def rotate_webhook_secret(endpoint_id: str, request: Request):
     """Rotate one tenant-owned endpoint secret and allow 24h for in-flight requests."""
+    import secrets
+
     from fringepay.config import get_settings
     from fringepay.pii import WebhookSecretCipher
-    import secrets
 
     tenant_id = request.state.tenant_id
     settings = get_settings()
