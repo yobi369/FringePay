@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
 
 from fringepay.config import get_settings
@@ -16,6 +16,7 @@ from fringepay.persistence import (
     WebhookReplayConflict,
 )
 from fringepay.providers import ProviderTemporaryError
+from fringepay.queries import list_tenant_payments
 from fringepay.service import CreatePayment
 from fringepay.webhooks import InvalidWebhookSignature, verify_hmac_webhook
 
@@ -45,7 +46,7 @@ class CreatePaymentBody(BaseModel):
     amount_minor: int = Field(gt=0, strict=True)
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     reference: str = Field(min_length=1, max_length=128)
-    phone_number: str | None = Field(default=None, pattern=r"^254[17]\d{8}$")
+    phone_number: str | None = Field(default=None, pattern=r"^254[17]\\d{8}$")
 
 
 class PaymentResponse(BaseModel):
@@ -68,6 +69,13 @@ class PaymentResponse(BaseModel):
             provider_reference=payment.provider_reference,
             status=payment.status.value,
         )
+
+
+class PaymentListResponse(BaseModel):
+    items: list[PaymentResponse]
+    limit: int
+    offset: int
+    total: int
 
 
 @router.post("", response_model=PaymentResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -102,6 +110,30 @@ async def create_payment(
     except (KeyError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return PaymentResponse.from_domain(payment)
+
+
+@router.get("", response_model=PaymentListResponse)
+async def list_payments(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100000),
+    payment_status: PaymentStatus | None = Query(default=None, alias="status"),
+) -> PaymentListResponse:
+    """List only the authenticated tenant's payments with bounded pagination."""
+    repository: PaymentRepository = request.app.state.repository
+    payments, total = await list_tenant_payments(
+        repository,
+        request.state.tenant_id,
+        limit=limit,
+        offset=offset,
+        payment_status=payment_status,
+    )
+    return PaymentListResponse(
+        items=[PaymentResponse.from_domain(payment) for payment in payments],
+        limit=limit,
+        offset=offset,
+        total=total,
+    )
 
 
 @router.get("/{payment_id}", response_model=PaymentResponse)
