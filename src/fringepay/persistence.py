@@ -45,7 +45,7 @@ from fringepay.reconciliation import (
 )
 from fringepay.service import CreatePayment
 
-LATEST_SCHEMA_REVISION = "0012_webhook_attempt_audit"
+LATEST_SCHEMA_REVISION = "0014_api_credential_audit"
 
 
 class Base(DeclarativeBase):
@@ -88,6 +88,9 @@ class TenantStatusEventRow(Base):
 
 class ApiCredentialRow(Base):
     __tablename__ = "api_credentials"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_api_credentials_tenant_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(
@@ -100,6 +103,32 @@ class ApiCredentialRow(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApiCredentialEventRow(Base):
+    __tablename__ = "api_credential_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "credential_id"],
+            ["api_credentials.tenant_id", "api_credentials.id"],
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "ix_api_credential_events_tenant_time",
+            "tenant_id",
+            "occurred_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    credential_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    action: Mapped[str] = mapped_column(String(24), nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(String(256), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
 
 
 class PaymentRow(Base):
@@ -1848,3 +1877,103 @@ class PaymentRepository:
                     )
                 )
         return replacement
+
+    async def list_api_keys(
+        self, tenant_id: str, current_api_key: str, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """List safe credential metadata for the authenticated tenant only."""
+        if limit < 1 or limit > 100:
+            raise ValueError("API key list limit must be between 1 and 100")
+        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            credentials = (
+                await session.scalars(
+                    select(ApiCredentialRow)
+                    .where(ApiCredentialRow.tenant_id == tenant_id)
+                    .order_by(ApiCredentialRow.created_at.desc())
+                    .limit(limit)
+                )
+            ).all()
+            return [
+                {
+                    "id": credential.id,
+                    "key_prefix": credential.key_prefix,
+                    "label": credential.label,
+                    "created_at": credential.created_at,
+                    "revoked_at": credential.revoked_at,
+                    "is_current": hmac.compare_digest(
+                        credential.key_hash, current_hash
+                    ),
+                }
+                for credential in credentials
+            ]
+
+    async def revoke_api_key_by_id(
+        self,
+        tenant_id: str,
+        credential_id: str,
+        current_api_key: str,
+        actor: str,
+        reason: str,
+    ) -> bool:
+        """Revoke another tenant credential and append an immutable audit event."""
+        if not actor.strip() or len(actor) > 128:
+            raise ValueError("audit actor must contain 1 to 128 characters")
+        if not reason.strip() or len(reason) > 256:
+            raise ValueError("audit reason must contain 1 to 256 characters")
+        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            async with session.begin():
+                credential = await session.scalar(
+                    select(ApiCredentialRow)
+                    .where(
+                        ApiCredentialRow.id == credential_id,
+                        ApiCredentialRow.tenant_id == tenant_id,
+                    )
+                    .with_for_update()
+                )
+                if credential is None:
+                    return False
+                if hmac.compare_digest(credential.key_hash, current_hash):
+                    raise ValueError("cannot revoke the credential used for this request; use rotation")
+                if credential.revoked_at is not None:
+                    raise ValueError("API key is already revoked")
+                credential.revoked_at = datetime.now(UTC)
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential.id,
+                        action="revoked",
+                        actor=actor.strip(),
+                        reason=reason.strip(),
+                    )
+                )
+                return True
+
+    async def api_key_audit_history(
+        self, tenant_id: str, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """Return credential lifecycle events without exposing credential material."""
+        if limit < 1 or limit > 100:
+            raise ValueError("API key audit limit must be between 1 and 100")
+        async with self.database.sessions() as session:
+            events = (
+                await session.scalars(
+                    select(ApiCredentialEventRow)
+                    .where(ApiCredentialEventRow.tenant_id == tenant_id)
+                    .order_by(ApiCredentialEventRow.occurred_at.desc())
+                    .limit(limit)
+                )
+            ).all()
+            return [
+                {
+                    "id": event.id,
+                    "credential_id": event.credential_id,
+                    "action": event.action,
+                    "actor": event.actor,
+                    "reason": event.reason,
+                    "occurred_at": event.occurred_at,
+                }
+                for event in events
+            ]
