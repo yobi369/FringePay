@@ -1947,7 +1947,11 @@ class PaymentRepository:
         """List safe credential metadata for the authenticated tenant only."""
         if limit < 1 or limit > 100:
             raise ValueError("API key list limit must be between 1 and 100")
-        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        current_hash = (
+            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+            if current_api_key is not None
+            else None
+        )
         async with self.database.sessions() as session:
             credentials = (
                 await session.scalars(
@@ -1975,7 +1979,7 @@ class PaymentRepository:
         self,
         tenant_id: str,
         credential_id: str,
-        current_api_key: str,
+        current_api_key: str | None,
         actor: str,
         reason: str,
     ) -> bool:
@@ -1997,7 +2001,9 @@ class PaymentRepository:
                 )
                 if credential is None:
                     return False
-                if hmac.compare_digest(credential.key_hash, current_hash):
+                if current_hash is not None and hmac.compare_digest(
+                    credential.key_hash, current_hash
+                ):
                     raise ValueError(
                         "cannot revoke the credential used for this request; use rotation"
                     )
