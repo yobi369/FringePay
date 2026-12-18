@@ -1947,11 +1947,7 @@ class PaymentRepository:
         """List safe credential metadata for the authenticated tenant only."""
         if limit < 1 or limit > 100:
             raise ValueError("API key list limit must be between 1 and 100")
-        current_hash = (
-            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
-            if current_api_key is not None
-            else None
-        )
+        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
         async with self.database.sessions() as session:
             credentials = (
                 await session.scalars(
@@ -1988,7 +1984,11 @@ class PaymentRepository:
             raise ValueError("audit actor must contain 1 to 128 characters")
         if not reason.strip() or len(reason) > 256:
             raise ValueError("audit reason must contain 1 to 256 characters")
-        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        current_hash = (
+            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+            if current_api_key is not None
+            else None
+        )
         async with self.database.sessions() as session:
             async with session.begin():
                 credential = await session.scalar(
