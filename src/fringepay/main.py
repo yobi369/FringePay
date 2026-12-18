@@ -9,13 +9,11 @@ from fringepay.api import router as payments_router
 from fringepay.api import webhook_router
 from fringepay.config import get_settings
 from fringepay.merchant_webhooks import router as merchant_webhook_router
-from fringepay.persistence import (
-    LATEST_SCHEMA_REVISION,
-    Database,
-    PaymentRepository,
-)
+from fringepay.persistence import Database, PaymentRepository
 from fringepay.provider_factory import validate_provider_settings
 from fringepay.webhook_delivery_api import router as webhook_delivery_router
+
+LATEST_SCHEMA_REVISION = "0013_webhook_secret_rotation"
 
 
 @asynccontextmanager
@@ -42,7 +40,6 @@ app = FastAPI(
     version="0.1.0",
     docs_url="/docs" if settings.environment in {"development", "test"} else None,
     redoc_url=None,
-    lifespan=lifespan,
 )
 
 
