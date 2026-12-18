@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 
 import httpx
@@ -18,7 +19,7 @@ from fringepay.persistence import (
     PaymentRepository,
 )
 from fringepay.service import CreatePayment
-from fringepay.webhooks import verify_hmac_webhook
+from fringepay.webhooks import validate_webhook_url, verify_hmac_webhook
 
 
 @pytest_asyncio.fixture
@@ -183,8 +184,6 @@ async def test_outbound_signature_is_timestamp_bound() -> None:
 
 @pytest.mark.asyncio
 async def test_webhook_url_validator_rejects_http_local_and_ip_literals() -> None:
-    from fringepay.webhooks import validate_webhook_url
-
     for url in (
         "http://merchant.example/events",
         "https://localhost/events",
@@ -198,9 +197,6 @@ async def test_webhook_url_validator_rejects_http_local_and_ip_literals() -> Non
 
 @pytest.mark.asyncio
 async def test_webhook_url_validator_rejects_private_dns_results(monkeypatch) -> None:
-    import socket
-    from fringepay.webhooks import validate_webhook_url
-
     def private_resolution(*args, **kwargs):
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.12", 443))]
 
