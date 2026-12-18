@@ -48,6 +48,10 @@ class ApiKeyRotationBody(BaseModel):
     label: str = Field(min_length=1, max_length=64)
 
 
+class ApiKeyRevokeBody(BaseModel):
+    reason: str = Field(min_length=1, max_length=256)
+
+
 class CreatePaymentBody(BaseModel):
     amount_minor: int = Field(gt=0, strict=True)
     currency: str = Field(pattern=r"^[A-Z]{3}$")
@@ -89,6 +93,46 @@ api_key_router = APIRouter(
     tags=["API credentials"],
     dependencies=[Depends(require_api_key)],
 )
+
+
+@api_key_router.get("")
+async def list_api_keys(request: Request) -> dict[str, object]:
+    """List credential metadata for the authenticated tenant; never return hashes."""
+    repository: PaymentRepository = request.app.state.repository
+    keys = await repository.list_api_keys(
+        request.state.tenant_id, request.state.api_key
+    )
+    return {"items": keys, "count": len(keys)}
+
+
+@api_key_router.get("/audit")
+async def list_api_key_audit(request: Request) -> dict[str, object]:
+    """Return tenant-scoped credential lifecycle audit events."""
+    repository: PaymentRepository = request.app.state.repository
+    events = await repository.api_key_audit_history(request.state.tenant_id)
+    return {"items": events, "count": len(events)}
+
+
+@api_key_router.post("/{credential_id}/revoke")
+async def revoke_api_key(
+    credential_id: str, body: ApiKeyRevokeBody, request: Request
+) -> dict[str, str | bool]:
+    """Revoke a different credential owned by the authenticated tenant."""
+    repository: PaymentRepository = request.app.state.repository
+    actor = f"api_key:{request.state.api_key[:24]}"
+    try:
+        revoked = await repository.revoke_api_key_by_id(
+            request.state.tenant_id,
+            credential_id,
+            request.state.api_key,
+            actor,
+            body.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not revoked:
+        raise HTTPException(status_code=404, detail="API key not found")
+    return {"revoked": True, "credential_id": credential_id}
 
 
 @api_key_router.post("/rotate")
