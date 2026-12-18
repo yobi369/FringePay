@@ -19,6 +19,7 @@ from sqlalchemy import (
     Integer,
     PrimaryKeyConstraint,
     String,
+    Text,
     UniqueConstraint,
     func,
     select,
@@ -36,7 +37,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from fringepay.config import get_settings
 from fringepay.domain import Money, Payment, PaymentStatus
 from fringepay.ledger import EntrySide, Journal
-from fringepay.pii import PhoneNumberCipher
+from fringepay.pii import PhoneNumberCipher, WebhookSecretCipher
 from fringepay.reconciliation import (
     SettlementConflict,
     SettlementLine,
@@ -44,7 +45,7 @@ from fringepay.reconciliation import (
 )
 from fringepay.service import CreatePayment
 
-LATEST_SCHEMA_REVISION = "0009_tenant_status_audit"
+LATEST_SCHEMA_REVISION = "0010_merchant_webhook_delivery"
 
 
 class Base(DeclarativeBase):
@@ -270,6 +271,63 @@ class ProviderWebhookEventRow(Base):
     )
 
 
+class MerchantWebhookEndpointRow(Base):
+    __tablename__ = "merchant_webhook_endpoints"
+    __table_args__ = (
+        Index("ix_merchant_webhook_endpoints_tenant_enabled", "tenant_id", "enabled"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    secret_encrypted: Mapped[str] = mapped_column(Text, nullable=False)
+    enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class MerchantWebhookDeliveryRow(Base):
+    __tablename__ = "merchant_webhook_deliveries"
+    __table_args__ = (
+        UniqueConstraint("endpoint_id", "event_id", name="uq_merchant_webhook_endpoint_event"),
+        Index("ix_merchant_webhook_deliveries_due", "status", "available_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    endpoint_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("merchant_webhook_endpoints.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    tenant_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
+    )
+    payment_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("payments.id", ondelete="RESTRICT"), nullable=False
+    )
+    event_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC), nullable=False
+    )
+
+
 class WebhookReplayConflict(ValueError):
     """Raised when a provider reuses an event ID for different content."""
 
@@ -374,6 +432,9 @@ class PaymentRepository:
         self.phone_cipher = PhoneNumberCipher(
             settings.pii_encryption_key,
             required=settings.environment in {"staging", "production"},
+        )
+        self.webhook_secret_cipher = WebhookSecretCipher(
+            settings.webhook_secret_encryption_key
         )
 
     @staticmethod
@@ -560,6 +621,10 @@ class PaymentRepository:
                 event.status = "completed"
                 event.locked_at = None
                 event.last_error_code = None
+                if current.status is not updated.status:
+                    await self._enqueue_merchant_webhook_deliveries(
+                        session, payment_row, current.status.value, updated.status.value
+                    )
                 event.updated_at = datetime.now(UTC)
                 await session.flush()
                 return replace(updated, provider_reference=provider_reference)
@@ -629,6 +694,10 @@ class PaymentRepository:
                         raise RuntimeError("outbox event has no payment")
                     event.locked_at = None
                     event.updated_at = now
+                    if payment.status == PaymentStatus.PENDING.value and payment.provider != "sandbox":
+                        await self._enqueue_merchant_webhook_deliveries(
+                            session, payment, PaymentStatus.PENDING.value, PaymentStatus.PROCESSING.value
+                        )
                     if payment.provider == "sandbox":
                         event.status = "retry"
                         event.available_at = now
@@ -683,6 +752,10 @@ class PaymentRepository:
                 if payment.status == PaymentStatus.PENDING.value:
                     payment.status = PaymentStatus.PROCESSING.value
                     payment.updated_at = datetime.now(UTC)
+                if payment.status == PaymentStatus.PENDING.value:
+                    await self._enqueue_merchant_webhook_deliveries(
+                        session, payment, PaymentStatus.PENDING.value, PaymentStatus.PROCESSING.value
+                    )
                 event.status = "unknown"
                 event.locked_at = None
                 event.last_error_code = error_code[:64]
@@ -811,6 +884,10 @@ class PaymentRepository:
                     updated = current.transition_to(new_status)
                     payment_row.status = updated.status.value
                     payment_row.updated_at = datetime.now(UTC)
+                    if current.status is not updated.status:
+                        await self._enqueue_merchant_webhook_deliveries(
+                            session, payment_row, current.status.value, updated.status.value
+                        )
                     session.add(
                         ProviderWebhookEventRow(
                             id=str(uuid4()),
@@ -841,6 +918,203 @@ class PaymentRepository:
                     raise RuntimeError("webhook event has no payment") from None
                 return self._to_domain(payment_row), False
 
+
+
+
+    async def create_webhook_endpoint(self, tenant_id: str, url: str) -> dict[str, object]:
+        """Create a tenant endpoint and return its signing secret exactly once."""
+        secret = "fpwhsec_" + secrets.token_urlsafe(32)
+        encrypted_secret = self.webhook_secret_cipher.encrypt(secret)
+        endpoint_id = str(uuid4())
+        now = datetime.now(UTC)
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.get(TenantRow, tenant_id)
+                if tenant is None or tenant.status != "active":
+                    raise ValueError("active tenant not found")
+                session.add(
+                    MerchantWebhookEndpointRow(
+                        id=endpoint_id, tenant_id=tenant_id, url=url,
+                        secret_encrypted=encrypted_secret, enabled=True, created_at=now,
+                    )
+                )
+        return {"id": endpoint_id, "url": url, "enabled": True,
+                "created_at": now, "secret": secret}
+
+    async def list_webhook_endpoints(self, tenant_id: str) -> list[dict[str, object]]:
+        """List endpoint metadata without returning stored signing secrets."""
+        async with self.database.sessions() as session:
+            rows = (await session.scalars(
+                select(MerchantWebhookEndpointRow)
+                .where(MerchantWebhookEndpointRow.tenant_id == tenant_id)
+                .order_by(MerchantWebhookEndpointRow.created_at.desc())
+            )).all()
+            return [
+                {"id": row.id, "url": row.url, "enabled": row.enabled,
+                 "created_at": row.created_at, "disabled_at": row.disabled_at}
+                for row in rows
+            ]
+
+    async def disable_webhook_endpoint(self, tenant_id: str, endpoint_id: str) -> bool:
+        """Disable only an endpoint owned by the authenticated tenant."""
+        async with self.database.sessions() as session:
+            async with session.begin():
+                row = await session.scalar(select(MerchantWebhookEndpointRow).where(
+                    MerchantWebhookEndpointRow.id == endpoint_id,
+                    MerchantWebhookEndpointRow.tenant_id == tenant_id,
+                ))
+                if row is None or not row.enabled:
+                    return False
+                row.enabled = False
+                row.disabled_at = datetime.now(UTC)
+                return True
+
+    @staticmethod
+    async def _enqueue_merchant_webhook_deliveries(
+        session, payment_row: PaymentRow, previous_status: str, new_status: str
+    ) -> None:
+        """Persist one immutable status event per active tenant endpoint."""
+        endpoints = (await session.scalars(select(MerchantWebhookEndpointRow).where(
+            MerchantWebhookEndpointRow.tenant_id == payment_row.tenant_id,
+            MerchantWebhookEndpointRow.enabled.is_(True),
+        ))).all()
+        if not endpoints:
+            return
+        event_id = str(uuid4())
+        created_at = datetime.now(UTC)
+        payload = json.dumps({
+            "id": event_id,
+            "type": "payment.status_changed",
+            "created_at": created_at.isoformat(),
+            "data": {
+                "payment_id": payment_row.id,
+                "amount_minor": payment_row.amount_minor,
+                "currency": payment_row.currency,
+                "reference": payment_row.reference,
+                "provider": payment_row.provider,
+                "provider_reference": payment_row.provider_reference,
+                "previous_status": previous_status,
+                "status": new_status,
+            },
+        }, sort_keys=True, separators=(",", ":"))
+        for endpoint in endpoints:
+            session.add(MerchantWebhookDeliveryRow(
+                id=str(uuid4()), endpoint_id=endpoint.id,
+                tenant_id=payment_row.tenant_id, payment_id=payment_row.id,
+                event_id=event_id, event_type="payment.status_changed",
+                payload=payload, status="pending", available_at=created_at,
+            ))
+
+    async def claim_next_webhook_delivery(self) -> dict[str, object] | None:
+        """Claim one due delivery and decrypt its endpoint secret for signing."""
+        now = datetime.now(UTC)
+        async with self.database.sessions() as session:
+            async with session.begin():
+                next_id = (select(MerchantWebhookDeliveryRow.id)
+                    .join(MerchantWebhookEndpointRow,
+                          MerchantWebhookEndpointRow.id == MerchantWebhookDeliveryRow.endpoint_id)
+                    .where(
+                        MerchantWebhookDeliveryRow.status.in_(("pending", "retry")),
+                        MerchantWebhookDeliveryRow.available_at <= now,
+                        MerchantWebhookEndpointRow.enabled.is_(True),
+                    )
+                    .order_by(MerchantWebhookDeliveryRow.created_at)
+                    .limit(1).scalar_subquery())
+                result = await session.execute(update(MerchantWebhookDeliveryRow)
+                    .where(
+                        MerchantWebhookDeliveryRow.id == next_id,
+                        MerchantWebhookDeliveryRow.status.in_(("pending", "retry")),
+                    )
+                    .values(status="processing", attempts=MerchantWebhookDeliveryRow.attempts + 1,
+                            locked_at=now, updated_at=now)
+                    .returning(MerchantWebhookDeliveryRow.id))
+                delivery_id = result.scalar_one_or_none()
+                if delivery_id is None:
+                    return None
+                delivery = await session.get(MerchantWebhookDeliveryRow, delivery_id)
+                endpoint = await session.get(MerchantWebhookEndpointRow, delivery.endpoint_id)
+                if endpoint is None or not endpoint.enabled:
+                    delivery.status = "dead_letter"
+                    delivery.locked_at = None
+                    return None
+                return {
+                    "id": delivery.id, "endpoint_id": endpoint.id, "url": endpoint.url,
+                    "secret": self.webhook_secret_cipher.decrypt(endpoint.secret_encrypted),
+                    "event_id": delivery.event_id, "event_type": delivery.event_type,
+                    "payload": delivery.payload, "attempts": delivery.attempts,
+                }
+
+    async def complete_webhook_delivery(self, delivery_id: str, response_status: int) -> None:
+        async with self.database.sessions() as session:
+            async with session.begin():
+                row = await session.get(MerchantWebhookDeliveryRow, delivery_id)
+                if row is None or row.status != "processing":
+                    raise ValueError("webhook delivery is not claimed")
+                row.status = "delivered"
+                row.response_status = response_status
+                row.locked_at = None
+                row.last_error_code = None
+                row.updated_at = datetime.now(UTC)
+
+    async def retry_webhook_delivery(
+        self, delivery_id: str, error_code: str, response_status: int | None = None,
+        *, permanent: bool = False,
+    ) -> None:
+        """Retry transient failures with bounded exponential backoff."""
+        async with self.database.sessions() as session:
+            async with session.begin():
+                row = await session.get(MerchantWebhookDeliveryRow, delivery_id)
+                if row is None or row.status != "processing":
+                    raise ValueError("webhook delivery is not claimed")
+                now = datetime.now(UTC)
+                if permanent or row.attempts >= 12:
+                    row.status = "dead_letter"
+                else:
+                    row.status = "retry"
+                    row.available_at = now + timedelta(
+                        seconds=min(3600, 2 ** min(row.attempts, 10))
+                    )
+                row.response_status = response_status
+                row.last_error_code = error_code[:64]
+                row.locked_at = None
+                row.updated_at = now
+
+    async def disable_endpoint_for_delivery(self, delivery_id: str) -> None:
+        """Disable an endpoint that explicitly reports it has been removed (HTTP 410)."""
+        async with self.database.sessions() as session:
+            async with session.begin():
+                delivery = await session.get(MerchantWebhookDeliveryRow, delivery_id)
+                if delivery is None:
+                    return
+                endpoint = await session.get(MerchantWebhookEndpointRow, delivery.endpoint_id)
+                if endpoint is not None and endpoint.enabled:
+                    endpoint.enabled = False
+                    endpoint.disabled_at = datetime.now(UTC)
+                if delivery.status == "processing":
+                    delivery.status = "dead_letter"
+                    delivery.last_error_code = "endpoint_gone"
+                    delivery.locked_at = None
+                    delivery.updated_at = datetime.now(UTC)
+
+    async def recover_stale_webhook_deliveries(self, stale_after_seconds: int = 60) -> int:
+        """Retry expired delivery leases; receivers deduplicate by event ID."""
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(seconds=stale_after_seconds)
+        async with self.database.sessions() as session:
+            async with session.begin():
+                rows = (await session.scalars(
+                    select(MerchantWebhookDeliveryRow).where(
+                        MerchantWebhookDeliveryRow.status == "processing",
+                        MerchantWebhookDeliveryRow.locked_at < cutoff,
+                    ).with_for_update(skip_locked=True)
+                )).all()
+                for row in rows:
+                    row.status = "retry"
+                    row.available_at = now
+                    row.locked_at = None
+                    row.last_error_code = "delivery_lease_expired"
+                    row.updated_at = now
+                return len(rows)
 
     async def reconcile_settlement(
         self,
