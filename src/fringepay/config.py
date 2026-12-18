@@ -35,9 +35,13 @@ class Settings(BaseSettings):
             if not operator_id or len(operator_id) > 64 or not all(
                 char.isalnum() or char in "._@-" for char in operator_id
             ):
-                raise ValueError("operator IDs may contain only letters, digits, . _ @ -")
+                raise ValueError(
+                    "operator IDs may contain only letters, digits, . _ @ -"
+                )
             if len(token) < 32:
-                raise ValueError("each operator API token must be at least 32 characters")
+                raise ValueError(
+                    "each operator API token must be at least 32 characters"
+                )
         if len(set(value.values())) != len(value):
             raise ValueError("operator API tokens must be unique per operator")
         return value
