@@ -96,6 +96,7 @@ class OperatorApiKeyIssueBody(BaseModel):
 
 async def require_operator_token(
     request: Request,
+    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
 ) -> None:
     """Authenticate a named operator credential and attach its audit identity."""
     settings = get_settings()
@@ -162,9 +163,8 @@ async def operator_revoke_api_key(
     credential_id: str,
     body: ApiKeyRevokeBody,
     request: Request,
-    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
 ) -> dict[str, str | bool]:
-    """Revoke a tenant credential through the separately authenticated control plane."""
+    """Revoke a tenant credential through the authenticated operator control plane."""
     repository: PaymentRepository = request.app.state.repository
     try:
         revoked = await repository.revoke_api_key_by_id(
