@@ -1112,6 +1112,16 @@ class PaymentRepository:
                 if endpoint is None or not endpoint.enabled:
                     delivery.status = "dead_letter"
                     delivery.locked_at = None
+                    attempt = await session.scalar(
+                        select(MerchantWebhookAttemptRow).where(
+                            MerchantWebhookAttemptRow.delivery_id == delivery.id,
+                            MerchantWebhookAttemptRow.outcome == "processing",
+                        ).order_by(MerchantWebhookAttemptRow.attempt_number.desc()).limit(1)
+                    )
+                    if attempt is not None:
+                        attempt.outcome = "dead_letter"
+                        attempt.error_code = "endpoint_disabled"
+                        attempt.finished_at = now
                     return None
                 return {
                     "id": delivery.id, "endpoint_id": endpoint.id, "url": endpoint.url,
