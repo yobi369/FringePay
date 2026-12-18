@@ -82,9 +82,13 @@ async def validate_webhook_url(url: str) -> None:
         or parsed.fragment
         or parsed.port not in (None, 443)
     ):
-        raise ValueError("webhook URL must be an HTTPS URL on the default port without credentials or fragment")
+        raise ValueError(
+            "webhook URL must use HTTPS on the default port without credentials or fragment"
+        )
     hostname = parsed.hostname.rstrip(".").lower()
-    if hostname in {"localhost"} or hostname.endswith((".localhost", ".local", ".internal", ".test")):
+    if hostname == "localhost" or hostname.endswith(
+        (".localhost", ".local", ".internal", ".test")
+    ):
         raise ValueError("webhook URL cannot target a local or reserved hostname")
     try:
         literal = ipaddress.ip_address(hostname)
