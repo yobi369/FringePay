@@ -37,9 +37,10 @@ def _create_payment(client: TestClient, key: str, reference: str) -> dict:
 
 
 def test_payment_list_returns_bounded_pages_and_total(api_client: TestClient) -> None:
-    _create_payment(api_client, "list-key-1", "list-order-1")
-    _create_payment(api_client, "list-key-2", "list-order-2")
-    _create_payment(api_client, "list-key-3", "list-order-3")
+    created_ids = {
+        _create_payment(api_client, f"list-key-{index}", f"list-order-{index}")["id"]
+        for index in range(1, 4)
+    }
 
     first_page = api_client.get(
         "/v1/payments?limit=2&offset=0",
@@ -58,14 +59,10 @@ def test_payment_list_returns_bounded_pages_and_total(api_client: TestClient) ->
     assert second_page.status_code == 200
     assert second_page.json()["total"] == 3
     assert len(second_page.json()["items"]) == 1
-    assert {
+    returned_ids = {
         item["id"] for item in first_page.json()["items"] + second_page.json()["items"]
-    } == {
-        _create_payment(api_client, "list-key-4", "list-order-4")["id"],
-        first_page.json()["items"][0]["id"],
-        first_page.json()["items"][1]["id"],
-        second_page.json()["items"][0]["id"],
-    } - {_create_payment(api_client, "list-key-5", "list-order-5")["id"]}
+    }
+    assert returned_ids == created_ids
 
 
 def test_payment_list_can_filter_by_status(api_client: TestClient) -> None:
