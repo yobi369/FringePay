@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from cryptography.fernet import Fernet
+
+from fringepay.config import get_settings
+from fringepay.delivery import deliver_one
+from fringepay.domain import Money, PaymentStatus
+from fringepay.persistence import Database, PaymentRepository
+from fringepay.service import CreatePayment
+from fringepay.webhooks import verify_hmac_webhook
+
+
+@pytest.fixture
+async def webhook_repository(tmp_path: Path, monkeypatch):
+    database_url = f"sqlite+aiosqlite:///{tmp_path / 'merchant-webhooks.db'}"
+    monkeypatch.setenv("FRINGEPAY_DATABASE_URL", database_url)
+    monkeypatch.setenv(
+        "FRINGEPAY_WEBHOOK_SECRET_ENCRYPTION_KEY",
+        Fernet.generate_key().decode("ascii"),
+    )
+    get_settings.cache_clear()
+    database = Database(database_url)
+    await database.create_schema()
+    repository = PaymentRepository(database)
+    yield repository
+    await database.close()
+    get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_status_transition_enqueues_tenant_scoped_delivery(
+    webhook_repository: PaymentRepository,
+) -> None:
+    endpoint = await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/webhooks/fringepay"
+    )
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(2450, "KES"), "merchant-webhook-order"),
+        "merchant-webhook-idempotency",
+    )
+
+    updated, created = await webhook_repository.apply_provider_webhook(
+        "sandbox",
+        "sandbox-status-event-1",
+        "payload-hash-1",
+        payment.id,
+        PaymentStatus.SUCCEEDED,
+    )
+
+    assert created is True
+    assert updated.status is PaymentStatus.SUCCEEDED
+    claimed = await webhook_repository.claim_next_webhook_delivery()
+    assert claimed is not None
+    assert claimed["endpoint_id"] == endpoint["id"]
+    assert claimed["secret"] == endpoint["secret"]
+    payload = json.loads(str(claimed["payload"]))
+    assert payload["type"] == "payment.status_changed"
+    assert payload["data"]["payment_id"] == payment.id
+    assert payload["data"]["previous_status"] == "pending"
+    assert payload["data"]["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_endpoint_secret_is_not_returned_by_listing_and_disable_is_tenant_scoped(
+    webhook_repository: PaymentRepository,
+) -> None:
+    endpoint = await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/events"
+    )
+    listed = await webhook_repository.list_webhook_endpoints("local")
+    assert len(listed) == 1
+    assert "secret" not in listed[0]
+    assert await webhook_repository.disable_webhook_endpoint(
+        "another-tenant", str(endpoint["id"])
+    ) is False
+    assert await webhook_repository.disable_webhook_endpoint(
+        "local", str(endpoint["id"])
+    ) is True
+    assert (await webhook_repository.list_webhook_endpoints("local"))[0]["enabled"] is False
+
+
+@pytest.mark.asyncio
+async def test_delivery_signs_exact_body_and_marks_success(
+    webhook_repository: PaymentRepository, monkeypatch
+) -> None:
+    from fringepay import delivery as delivery_module
+
+    async def allow_test_destination(url: str) -> None:
+        assert url == "https://merchant.example/events"
+
+    monkeypatch.setattr(delivery_module, "validate_webhook_url", allow_test_destination)
+    endpoint = await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/events"
+    )
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(1000, "KES"), "delivery-success-order"),
+        "delivery-success-key",
+    )
+    await webhook_repository.apply_provider_webhook(
+        "sandbox", "delivery-success-event", "delivery-success-hash",
+        payment.id, PaymentStatus.FAILED,
+    )
+    received: dict[str, object] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = await request.aread()
+        received["body"] = body
+        received["headers"] = request.headers
+        verify_hmac_webhook(
+            str(endpoint["secret"]),
+            request.headers["X-FringePay-Signature"],
+            body,
+        )
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        assert await deliver_one(webhook_repository, client) is True
+
+    assert received["headers"]["X-FringePay-Event"] == "payment.status_changed"
+    assert received["headers"]["X-FringePay-Event-Id"]
+    assert await webhook_repository.claim_next_webhook_delivery() is None
+
+
+@pytest.mark.asyncio
+async def test_transient_http_failure_is_scheduled_for_retry(
+    webhook_repository: PaymentRepository, monkeypatch
+) -> None:
+    from fringepay import delivery as delivery_module
+
+    async def allow_test_destination(url: str) -> None:
+        return None
+
+    monkeypatch.setattr(delivery_module, "validate_webhook_url", allow_test_destination)
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(1000, "KES"), "delivery-retry-order"),
+        "delivery-retry-key",
+    )
+    await webhook_repository.apply_provider_webhook(
+        "sandbox", "delivery-retry-event", "delivery-retry-hash",
+        payment.id, PaymentStatus.SUCCEEDED,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(503))
+    ) as client:
+        assert await deliver_one(webhook_repository, client) is True
+
+    async with webhook_repository.database.sessions() as session:
+        from sqlalchemy import select
+        from fringepay.persistence import MerchantWebhookDeliveryRow
+
+        row = await session.scalar(select(MerchantWebhookDeliveryRow))
+        assert row is not None
+        assert row.status == "retry"
+        assert row.response_status == 503
+        assert row.attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_outbound_signature_is_timestamp_bound() -> None:
+    from fringepay.webhooks import sign_outbound_webhook
+
+    body = b'{"event":"payment.status_changed"}'
+    header = sign_outbound_webhook("test-secret", body, timestamp=1_800_000_000)
+    verify_hmac_webhook(
+        "test-secret", header, body, now=1_800_000_000
+    )
+    with pytest.raises(ValueError):
+        verify_hmac_webhook(
+            "wrong-secret", header, body, now=1_800_000_000
+        )
