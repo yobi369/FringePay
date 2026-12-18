@@ -1710,6 +1710,16 @@ class PaymentRepository:
                 if credential is None:
                     return False
                 credential.revoked_at = datetime.now(UTC)
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential.id,
+                        action="revoked",
+                        actor="admin-cli",
+                        reason="Credential revoked via administrative CLI",
+                    )
+                )
                 return True
 
     async def create_tenant(self, name: str) -> tuple[str, str]:
