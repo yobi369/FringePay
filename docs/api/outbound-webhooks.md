@@ -85,3 +85,15 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ```
 
 Configure the same key for API and worker processes. Back it up securely; losing it makes existing endpoint secrets undecryptable. Rotate it through a controlled migration/rotation procedure rather than replacing it blindly.
+
+
+## Inspect and replay deliveries
+
+All delivery-management routes require the tenant API key.
+
+- `GET /v1/webhook-deliveries?limit=50&offset=0` lists the tenant's deliveries.
+- Filter by endpoint with `endpoint_id`, or by state with `status` (`pending`, `processing`, `retry`, `delivered`, `dead_letter`, or `cancelled`).
+- `GET /v1/webhook-deliveries/{delivery_id}` returns the event payload, endpoint URL, attempt count, latest HTTP status/error code, and timestamps.
+- `POST /v1/webhook-deliveries/{delivery_id}/replay` requeues a dead-letter delivery only if its endpoint is still enabled.
+
+Replay preserves the original event ID and payload so merchant receivers can deduplicate it as the same logical event. The attempt counter resets for the new delivery run and `replay_count` increments. Replay is not available for delivered, cancelled, pending, or processing deliveries. Delivery records and their original creation timestamps are retained.
