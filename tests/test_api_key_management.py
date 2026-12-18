@@ -108,7 +108,7 @@ def test_operator_key_issuance_requires_separate_token_and_audits(
     monkeypatch.setenv(
         "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
     )
-    monkeypatch.setenv("FRINGEPAY_OPERATOR_API_TOKEN", "operator-test-secret")
+    monkeypatch.setenv("FRINGEPAY_OPERATOR_API_TOKEN", "operator-test-secret-that-is-at-least-32-chars")
     get_settings.cache_clear()
     try:
         with TestClient(app) as client:
@@ -121,7 +121,7 @@ def test_operator_key_issuance_requires_separate_token_and_audits(
             )
             assert wrong.status_code == 401
             issued = client.post(
-                url, headers={"X-Operator-Token": "operator-test-secret"},
+                url, headers={"X-Operator-Token": "operator-test-secret-that-is-at-least-32-chars"},
                 json=payload,
             )
             assert issued.status_code == 201
