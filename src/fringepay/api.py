@@ -186,16 +186,8 @@ async def operator_issue_api_key(
     tenant_id: str,
     body: OperatorApiKeyIssueBody,
     request: Request,
-    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
 ) -> dict[str, str | bool]:
-    """Issue a tenant API key using the separately configured operator credential."""
-    configured_token = get_settings().operator_api_token
-    if not configured_token:
-        raise HTTPException(status_code=503, detail="operator API is not configured")
-    if operator_token is None or not secrets.compare_digest(
-        operator_token, configured_token
-    ):
-        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+    """Issue a tenant API key using the authenticated operator identity."""
     repository: PaymentRepository = request.app.state.repository
     try:
         api_key = await repository.issue_api_key_with_audit(
