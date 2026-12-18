@@ -144,3 +144,62 @@ def test_operator_key_issuance_requires_separate_token_and_audits(
             assert event["reason"] == payload["reason"]
     finally:
         get_settings.cache_clear()
+
+
+def test_operator_can_revoke_tenant_key_with_audited_reason(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "operator-key-revocation.db"
+    monkeypatch.setenv(
+        "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
+    )
+    monkeypatch.setenv(
+        "FRINGEPAY_OPERATOR_API_TOKEN", "operator-test-secret-that-is-at-least-32-chars"
+    )
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            operator_headers = {
+                "X-Operator-Token": "operator-test-secret-that-is-at-least-32-chars"
+            }
+            issued = client.post(
+                "/v1/operator/tenants/local/api-keys",
+                headers=operator_headers,
+                json={"label": "temporary-integration", "reason": "Create test key"},
+            )
+            assert issued.status_code == 201
+            credential_id = next(
+                item["id"]
+                for item in client.get(
+                    "/v1/api-keys",
+                    headers={"X-API-Key": "local-development-key"},
+                ).json()["items"]
+                if item["key_prefix"] == issued.json()["key_prefix"]
+            )
+            revoke_url = f"/v1/operator/tenants/local/api-keys/{credential_id}/revoke"
+            payload = {"reason": "Integration access formally retired"}
+            denied = client.post(
+                revoke_url,
+                headers={"X-Operator-Token": "merchant-key"},
+                json=payload,
+            )
+            assert denied.status_code == 401
+            revoked = client.post(
+                revoke_url, headers=operator_headers, json=payload
+            )
+            assert revoked.status_code == 200
+            assert revoked.json()["revoked"] is True
+            history = client.get(
+                "/v1/api-keys/audit",
+                headers={"X-API-Key": "local-development-key"},
+            )
+            assert history.status_code == 200
+            event = next(
+                item for item in history.json()["items"]
+                if item["credential_id"] == credential_id
+            )
+            assert event["action"] == "revoked"
+            assert event["actor"] == "operator-token"
+            assert event["reason"] == payload["reason"]
+    finally:
+        get_settings.cache_clear()
