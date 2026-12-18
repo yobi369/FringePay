@@ -50,6 +50,35 @@ def test_hmac_verifier_rejects_invalid_signature() -> None:
     with pytest.raises(InvalidWebhookSignature):
         verify_hmac_webhook(SECRET, "t=1,v1=invalid", b"payload", now=1)
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "t=1,t=1,v1=" + hmac.new(
+            SECRET.encode(), b"1.payload", hashlib.sha256
+        ).hexdigest(),
+        "t=1,v1=" + hmac.new(
+            SECRET.encode(), b"1.payload", hashlib.sha256
+        ).hexdigest() + ",v1=" + hmac.new(
+            SECRET.encode(), b"1.payload", hashlib.sha256
+        ).hexdigest(),
+        "t=1,v1=" + hmac.new(
+            SECRET.encode(), b"1.payload", hashlib.sha256
+        ).hexdigest() + ",v0=legacy",
+        "t=+1,v1=" + hmac.new(
+            SECRET.encode(), b"1.payload", hashlib.sha256
+        ).hexdigest(),
+        "t=1,v1=not-a-hex-digest",
+    ],
+)
+def test_hmac_verifier_rejects_ambiguous_or_malformed_headers(header: str) -> None:
+    with pytest.raises(InvalidWebhookSignature):
+        verify_hmac_webhook(SECRET, header, b"payload", now=1)
+
+
+def test_hmac_verifier_rejects_negative_tolerance() -> None:
+    with pytest.raises(ValueError, match="cannot be negative"):
+        verify_hmac_webhook(SECRET, signed_header(b"payload"), b"payload", tolerance_seconds=-1)
+
 
 def test_signed_webhook_updates_payment_and_rejects_replays(
     webhook_client: TestClient,
