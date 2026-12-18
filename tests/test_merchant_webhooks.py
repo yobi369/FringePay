@@ -17,6 +17,7 @@ from fringepay.domain import Money, PaymentStatus
 from fringepay.main import app
 from fringepay.persistence import (
     Database,
+    MerchantWebhookAttemptRow,
     MerchantWebhookDeliveryRow,
     PaymentRepository,
 )
@@ -285,3 +286,132 @@ async def test_provider_worker_completion_enqueues_merchant_status_event(
     assert event["data"]["payment_id"] == payment.id
     assert event["data"]["previous_status"] == "pending"
     assert event["data"]["status"] == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_delivery_management_is_tenant_scoped_and_replay_preserves_event_id(
+    webhook_repository: PaymentRepository,
+) -> None:
+    from fringepay.persistence import MerchantWebhookEndpointRow
+
+    endpoint = await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/management-events"
+    )
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(2200, "KES"), "management-order"),
+        "management-idempotency",
+    )
+    await webhook_repository.apply_provider_webhook(
+        "sandbox", "management-event", "management-hash",
+        payment.id, PaymentStatus.SUCCEEDED,
+    )
+    async with webhook_repository.database.sessions() as session:
+        async with session.begin():
+            row = await session.scalar(select(MerchantWebhookDeliveryRow))
+            assert row is not None
+            row.status = "dead_letter"
+            row.attempts = 12
+            row.last_error_code = "remote_rejected"
+
+    listed = await webhook_repository.list_webhook_deliveries(
+        "local", endpoint_id=str(endpoint["id"]), delivery_status="dead_letter"
+    )
+    assert listed["total"] == 1
+    item = listed["items"][0]
+    delivery_id = str(item["id"])
+    original_event_id = str(item["event_id"])
+    assert item["attempts"] == 12
+    assert item["last_error_code"] == "remote_rejected"
+
+    assert await webhook_repository.get_webhook_delivery(
+        "another-tenant", delivery_id
+    ) is None
+    assert await webhook_repository.replay_webhook_delivery(
+        "another-tenant", delivery_id
+    ) is False
+    assert await webhook_repository.replay_webhook_delivery(
+        "local", delivery_id
+    ) is True
+
+    detail = await webhook_repository.get_webhook_delivery("local", delivery_id)
+    assert detail is not None
+    assert detail["status"] == "pending"
+    assert detail["attempts"] == 0
+    assert detail["replay_count"] == 1
+    assert detail["event_id"] == original_event_id
+    assert detail["payload"]["id"] == original_event_id
+
+    assert await webhook_repository.replay_webhook_delivery(
+        "local", delivery_id
+    ) is False
+
+    async with webhook_repository.database.sessions() as session:
+        async with session.begin():
+            endpoint_row = await session.get(MerchantWebhookEndpointRow, endpoint["id"])
+            assert endpoint_row is not None
+            endpoint_row.enabled = False
+    async with webhook_repository.database.sessions() as session:
+        async with session.begin():
+            delivery = await session.get(MerchantWebhookDeliveryRow, delivery_id)
+            assert delivery is not None
+            delivery.status = "dead_letter"
+    assert await webhook_repository.replay_webhook_delivery(
+        "local", delivery_id
+    ) is False
+
+
+@pytest.mark.asyncio
+async def test_delivery_attempt_history_records_each_result(
+    webhook_repository: PaymentRepository,
+) -> None:
+    await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/attempt-history"
+    )
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(1750, "KES"), "attempt-history-order"),
+        "attempt-history-idempotency",
+    )
+    await webhook_repository.apply_provider_webhook(
+        "sandbox", "attempt-history-event", "attempt-history-hash",
+        payment.id, PaymentStatus.SUCCEEDED,
+    )
+
+    first = await webhook_repository.claim_next_webhook_delivery()
+    assert first is not None
+    delivery_id = str(first["id"])
+    await webhook_repository.retry_webhook_delivery(
+        delivery_id, "http_503", 503
+    )
+
+    async with webhook_repository.database.sessions() as session:
+        async with session.begin():
+            row = await session.get(MerchantWebhookDeliveryRow, delivery_id)
+            assert row is not None
+            row.available_at = row.created_at
+
+    second = await webhook_repository.claim_next_webhook_delivery()
+    assert second is not None
+    assert second["id"] == delivery_id
+    await webhook_repository.complete_webhook_delivery(delivery_id, 204)
+
+    detail = await webhook_repository.get_webhook_delivery("local", delivery_id)
+    assert detail is not None
+    history = detail["attempt_history"]
+    assert len(history) == 2
+    assert history[0]["attempt_number"] == 1
+    assert history[0]["outcome"] == "retry"
+    assert history[0]["response_status"] == 503
+    assert history[0]["error_code"] == "http_503"
+    assert history[1]["attempt_number"] == 2
+    assert history[1]["outcome"] == "delivered"
+    assert history[1]["response_status"] == 204
+    assert history[0]["finished_at"] is not None
+    assert history[1]["finished_at"] is not None
+
+    async with webhook_repository.database.sessions() as session:
+        attempts = (await session.scalars(
+            select(MerchantWebhookAttemptRow).where(
+                MerchantWebhookAttemptRow.delivery_id == delivery_id
+            )
+        )).all()
+        assert len(attempts) == 2
