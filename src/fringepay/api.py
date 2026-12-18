@@ -95,8 +95,16 @@ class OperatorApiKeyIssueBody(BaseModel):
 
 
 async def require_operator_token(
+    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
 ) -> None:
     """Authenticate control-plane requests with a dedicated operator credential."""
+    configured_token = get_settings().operator_api_token
+    if not configured_token:
+        raise HTTPException(status_code=503, detail="operator API is not configured")
+    if operator_token is None or not secrets.compare_digest(
+        operator_token, configured_token
+    ):
+        raise HTTPException(status_code=401, detail="invalid or missing operator token")
 
 
 operator_router = APIRouter(
