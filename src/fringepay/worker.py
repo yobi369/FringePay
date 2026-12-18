@@ -8,11 +8,14 @@ import logging
 import os
 import platform
 import time
+
+import httpx
 from contextlib import suppress
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from fringepay.config import get_settings
+from fringepay.delivery import deliver_one
 from fringepay.domain import PaymentStatus
 from fringepay.persistence import (
     LATEST_SCHEMA_REVISION,
@@ -144,6 +147,7 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
     repository = None
     provider = None
     heartbeat_task = None
+    http_client = None
     worker_id = str(uuid4())
     hostname = platform.node() or "unknown"
     process_id = os.getpid()
@@ -155,6 +159,9 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
             await database.verify_schema_revision(LATEST_SCHEMA_REVISION)
         repository = PaymentRepository(database)
         provider = build_provider(settings)
+        http_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(8.0), follow_redirects=False, trust_env=False
+        )
         await repository.record_worker_heartbeat(
             worker_id, hostname, process_id, started_at
         )
@@ -172,11 +179,12 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
         last_reconcile = 0.0
         while True:
             did_work = await dispatch_one(repository, provider)
+            did_webhook_work = await deliver_one(repository, http_client)
             now = time.monotonic()
             if provider.name == "daraja" and now - last_reconcile >= 30:
                 await reconcile_daraja_statuses(repository, provider)
                 last_reconcile = now
-            if not did_work:
+            if not did_work and not did_webhook_work:
                 await asyncio.sleep(poll_interval_seconds)
     finally:
         if heartbeat_task is not None:
@@ -190,6 +198,8 @@ async def run_worker(poll_interval_seconds: float = 1.0) -> None:
                 )
             except Exception:
                 logger.exception("Unable to persist worker shutdown heartbeat")
+        if http_client is not None:
+            await http_client.aclose()
         close_provider = getattr(provider, "aclose", None)
         if close_provider is not None:
             await close_provider()
