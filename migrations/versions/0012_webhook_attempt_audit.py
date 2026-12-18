@@ -10,11 +10,13 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.create_unique_constraint(
-        "uq_webhook_deliveries_tenant_id",
-        "merchant_webhook_deliveries",
-        ["tenant_id", "id"],
-    )
+    # Batch mode supports SQLite's table-rebuild strategy while remaining
+    # compatible with PostgreSQL. The composite FK below requires this key.
+    with op.batch_alter_table("merchant_webhook_deliveries") as batch_op:
+        batch_op.create_unique_constraint(
+            "uq_webhook_deliveries_tenant_id",
+            ["tenant_id", "id"],
+        )
     op.create_table(
         "merchant_webhook_attempts",
         sa.Column("id", sa.String(length=36), primary_key=True),
@@ -47,8 +49,8 @@ def downgrade() -> None:
         "ix_webhook_attempts_delivery", table_name="merchant_webhook_attempts"
     )
     op.drop_table("merchant_webhook_attempts")
-    op.drop_constraint(
-        "uq_webhook_deliveries_tenant_id",
-        "merchant_webhook_deliveries",
-        type_="unique",
-    )
+    with op.batch_alter_table("merchant_webhook_deliveries") as batch_op:
+        batch_op.drop_constraint(
+            "uq_webhook_deliveries_tenant_id",
+            type_="unique",
+        )
