@@ -1,0 +1,101 @@
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fringepay.config import get_settings
+from fringepay.main import app
+from fringepay.persistence import Database, PaymentRepository
+
+
+@pytest.mark.asyncio
+async def test_api_key_listing_revocation_and_audit_are_tenant_scoped(
+    tmp_path: Path,
+) -> None:
+    database = Database(f"sqlite+aiosqlite:///{tmp_path / 'api-key-management.db'}")
+    await database.create_schema()
+    repository = PaymentRepository(database)
+    tenant_id, current_key = await repository.create_tenant("Credential Owner")
+    other_tenant_id, foreign_key = await repository.create_tenant("Other Tenant")
+    target_key = await repository.create_api_key(tenant_id, "old-integration")
+    foreign_target = await repository.create_api_key(other_tenant_id, "foreign-key")
+
+    keys = await repository.list_api_keys(tenant_id, current_key)
+    current = next(item for item in keys if item["is_current"])
+    target = next(item for item in keys if item["key_prefix"] == target_key[:24])
+    assert current["key_prefix"] == current_key[:24]
+    assert "key_hash" not in current
+    assert "api_key" not in current
+
+    with pytest.raises(ValueError, match="cannot revoke the credential used"):
+        await repository.revoke_api_key_by_id(
+            tenant_id, current["id"], current_key, "operator:test", "self revoke"
+        )
+
+    assert await repository.revoke_api_key_by_id(
+        tenant_id, target["id"], current_key, "api_key:" + current_key[:24],
+        "integration retired",
+    )
+    assert await repository.authenticate_api_key(target_key) is None
+    assert await repository.authenticate_api_key(current_key) == tenant_id
+
+    # A credential belonging to another tenant is invisible to this tenant.
+    assert not await repository.revoke_api_key_by_id(
+        tenant_id, next(
+            item["id"] for item in await repository.list_api_keys(
+                other_tenant_id, foreign_key
+            ) if item["key_prefix"] == foreign_target[:24]
+        ), current_key, "operator:test", "cross-tenant attempt"
+    )
+
+    history = await repository.api_key_audit_history(tenant_id)
+    assert len(history) == 1
+    assert history[0]["action"] == "revoked"
+    assert history[0]["reason"] == "integration retired"
+    assert history[0]["actor"] == "api_key:" + current_key[:24]
+
+    replacement = await repository.rotate_api_key(
+        tenant_id, current_key, "rotated-current"
+    )
+    history = await repository.api_key_audit_history(tenant_id)
+    assert [event["action"] for event in history] == ["rotated", "revoked"]
+    assert await repository.authenticate_api_key(current_key) is None
+    assert await repository.authenticate_api_key(replacement) == tenant_id
+    await database.close()
+
+
+def test_api_key_management_routes_return_safe_metadata_and_require_auth(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "api-key-management-http.db"
+    monkeypatch.setenv(
+        "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
+    )
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            unauthenticated = client.get("/v1/api-keys")
+            assert unauthenticated.status_code == 401
+
+            headers = {"X-API-Key": "local-development-key"}
+            listed = client.get("/v1/api-keys", headers=headers)
+            assert listed.status_code == 200
+            body = listed.json()
+            assert body["count"] == 1
+            credential = body["items"][0]
+            assert credential["is_current"] is True
+            assert "key_hash" not in credential
+            assert "api_key" not in credential
+
+            audit = client.get("/v1/api-keys/audit", headers=headers)
+            assert audit.status_code == 200
+            assert audit.json()["items"] == []
+
+            self_revoke = client.post(
+                f"/v1/api-keys/{credential['id']}/revoke",
+                headers=headers,
+                json={"reason": "testing"},
+            )
+            assert self_revoke.status_code == 409
+    finally:
+        get_settings.cache_clear()
