@@ -7,11 +7,16 @@ import httpx
 import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
+from sqlalchemy import select
 
 from fringepay.config import get_settings
 from fringepay.delivery import deliver_one
 from fringepay.domain import Money, PaymentStatus
-from fringepay.persistence import Database, PaymentRepository
+from fringepay.persistence import (
+    Database,
+    MerchantWebhookDeliveryRow,
+    PaymentRepository,
+)
 from fringepay.service import CreatePayment
 from fringepay.webhooks import verify_hmac_webhook
 
@@ -151,9 +156,6 @@ async def test_transient_http_failure_is_scheduled_for_retry(
         assert await deliver_one(webhook_repository, client) is True
 
     async with webhook_repository.database.sessions() as session:
-        from sqlalchemy import select
-        from fringepay.persistence import MerchantWebhookDeliveryRow
-
         row = await session.scalar(select(MerchantWebhookDeliveryRow))
         assert row is not None
         assert row.status == "retry"
