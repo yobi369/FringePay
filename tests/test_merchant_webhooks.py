@@ -345,9 +345,10 @@ async def test_delivery_management_is_tenant_scoped_and_replay_preserves_event_i
     ) is False
 
     async with webhook_repository.database.sessions() as session:
-        endpoint_row = await session.get(MerchantWebhookEndpointRow, endpoint["id"])
-        assert endpoint_row is not None
-        endpoint_row.enabled = False
+        async with session.begin():
+            endpoint_row = await session.get(MerchantWebhookEndpointRow, endpoint["id"])
+            assert endpoint_row is not None
+            endpoint_row.enabled = False
     async with webhook_repository.database.sessions() as session:
         async with session.begin():
             delivery = await session.get(MerchantWebhookDeliveryRow, delivery_id)
