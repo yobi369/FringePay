@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import secrets
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -86,6 +87,46 @@ class PaymentListResponse(BaseModel):
     limit: int
     offset: int
     total: int
+
+
+class OperatorApiKeyIssueBody(BaseModel):
+    label: str = Field(min_length=1, max_length=64)
+    reason: str = Field(min_length=1, max_length=256)
+
+
+operator_router = APIRouter(prefix="/operator", tags=["operator administration"])
+
+
+@operator_router.post("/tenants/{tenant_id}/api-keys", status_code=201)
+async def operator_issue_api_key(
+    tenant_id: str,
+    body: OperatorApiKeyIssueBody,
+    request: Request,
+    operator_token: str | None = Header(default=None, alias="X-Operator-Token"),
+) -> dict[str, str | bool]:
+    """Issue a tenant API key using the separately configured operator credential."""
+    configured_token = get_settings().operator_api_token
+    if not configured_token:
+        raise HTTPException(status_code=503, detail="operator API is not configured")
+    if operator_token is None or not secrets.compare_digest(
+        operator_token, configured_token
+    ):
+        raise HTTPException(status_code=401, detail="invalid or missing operator token")
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        api_key = await repository.issue_api_key_with_audit(
+            tenant_id, body.label, "operator-token", body.reason
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="tenant not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {
+        "issued": True,
+        "api_key": api_key,
+        "key_prefix": api_key[:24],
+        "message": "Store this key securely; it will not be shown again.",
+    }
 
 
 api_key_router = APIRouter(
