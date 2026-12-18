@@ -70,9 +70,6 @@ def upgrade() -> None:
         sa.UniqueConstraint(
             "endpoint_id", "event_id", name="uq_merchant_webhook_endpoint_event"
         ),
-        sa.UniqueConstraint(
-            "tenant_id", "id", name="uq_webhook_deliveries_tenant_id"
-        ),
     )
     op.create_index(
         "ix_merchant_webhook_deliveries_due",
