@@ -8,11 +8,11 @@ import logging
 import os
 import platform
 import time
-
-import httpx
 from contextlib import suppress
 from datetime import UTC, datetime
 from uuid import uuid4
+
+import httpx
 
 from fringepay.config import get_settings
 from fringepay.delivery import deliver_one
