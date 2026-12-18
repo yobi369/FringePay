@@ -415,3 +415,59 @@ async def test_delivery_attempt_history_records_each_result(
             )
         )).all()
         assert len(attempts) == 2
+
+
+
+@pytest.mark.asyncio
+async def test_stale_webhook_lease_recovery_respects_attempt_limit(
+    webhook_repository: PaymentRepository,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    endpoint = await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/lease-recovery"
+    )
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(1000, "KES"), f"lease-recovery-{uuid4()}"),
+        f"lease-recovery-key-{uuid4()}",
+    )
+    await webhook_repository.apply_provider_webhook(
+        "sandbox", f"lease-recovery-event-{uuid4()}",
+        f"lease-recovery-hash-{uuid4()}", payment.id, PaymentStatus.SUCCEEDED,
+    )
+    old_lock = datetime.now(UTC) - timedelta(minutes=5)
+    async with webhook_repository.database.sessions() as session:
+        async with session.begin():
+            rows = (await session.scalars(select(MerchantWebhookDeliveryRow))).all()
+            assert len(rows) == 1
+            row = rows[0]
+            row.status = "processing"
+            row.attempts = 12
+            row.locked_at = old_lock
+            session.add(MerchantWebhookAttemptRow(
+                id=str(uuid4()), tenant_id="local", delivery_id=row.id,
+                attempt_number=12, outcome="processing", started_at=old_lock,
+            ))
+
+    assert await webhook_repository.recover_stale_webhook_deliveries() == 1
+
+    async with webhook_repository.database.sessions() as session:
+        row = await session.scalar(select(MerchantWebhookDeliveryRow))
+        attempt = await session.scalar(select(MerchantWebhookAttemptRow))
+        assert row is not None
+        assert row.endpoint_id == endpoint["id"]
+        assert row.status == "dead_letter"
+        assert row.locked_at is None
+        assert row.last_error_code == "delivery_attempt_limit"
+        assert attempt is not None
+        assert attempt.outcome == "dead_letter"
+        assert attempt.error_code == "delivery_attempt_limit"
+
+
+@pytest.mark.asyncio
+async def test_stale_webhook_recovery_rejects_non_positive_lease(
+    webhook_repository: PaymentRepository,
+) -> None:
+    with pytest.raises(ValueError, match="must be positive"):
+        await webhook_repository.recover_stale_webhook_deliveries(0)
