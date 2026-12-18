@@ -99,3 +99,46 @@ def test_api_key_management_routes_return_safe_metadata_and_require_auth(
             assert self_revoke.status_code == 409
     finally:
         get_settings.cache_clear()
+
+
+def test_operator_key_issuance_requires_separate_token_and_audits(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_path = tmp_path / "operator-key-issuance.db"
+    monkeypatch.setenv(
+        "FRINGEPAY_DATABASE_URL", f"sqlite+aiosqlite:///{database_path}"
+    )
+    monkeypatch.setenv("FRINGEPAY_OPERATOR_API_TOKEN", "operator-test-secret")
+    get_settings.cache_clear()
+    try:
+        with TestClient(app) as client:
+            payload = {"label": "finance-service", "reason": "Provisioning approved integration"}
+            url = "/v1/operator/tenants/local/api-keys"
+            missing = client.post(url, json=payload)
+            assert missing.status_code == 401
+            wrong = client.post(
+                url, headers={"X-Operator-Token": "merchant-key"}, json=payload
+            )
+            assert wrong.status_code == 401
+            issued = client.post(
+                url, headers={"X-Operator-Token": "operator-test-secret"},
+                json=payload,
+            )
+            assert issued.status_code == 201
+            body = issued.json()
+            assert body["issued"] is True
+            assert body["api_key"].startswith("fp_test_")
+            assert len(body["api_key"]) > 32
+
+            audit = client.get(
+                "/v1/api-keys/audit",
+                headers={"X-API-Key": "local-development-key"},
+            )
+            assert audit.status_code == 200
+            assert len(audit.json()["items"]) == 1
+            event = audit.json()["items"][0]
+            assert event["action"] == "issued"
+            assert event["actor"] == "operator-token"
+            assert event["reason"] == payload["reason"]
+    finally:
+        get_settings.cache_clear()
