@@ -20,8 +20,10 @@ from fringepay.persistence import (
     MerchantWebhookDeliveryRow,
     PaymentRepository,
 )
+from fringepay.providers import SandboxOutcome, SandboxProvider
 from fringepay.service import CreatePayment
 from fringepay.webhooks import validate_webhook_url, verify_hmac_webhook
+from fringepay.worker import dispatch_one
 
 
 @pytest_asyncio.fixture
@@ -258,3 +260,28 @@ def test_endpoint_management_api_is_tenant_authenticated_and_secret_is_one_time(
             assert unauthenticated.status_code == 401
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_provider_worker_completion_enqueues_merchant_status_event(
+    webhook_repository: PaymentRepository,
+) -> None:
+    await webhook_repository.create_webhook_endpoint(
+        "local", "https://merchant.example/worker-events"
+    )
+    payment, _ = await webhook_repository.reserve(
+        CreatePayment(Money(1750, "KES"), "worker-webhook-order"),
+        "worker-webhook-idempotency",
+    )
+
+    handled = await dispatch_one(
+        webhook_repository, SandboxProvider(SandboxOutcome.SUCCEEDED)
+    )
+
+    assert handled is True
+    delivery = await webhook_repository.claim_next_webhook_delivery()
+    assert delivery is not None
+    event = json.loads(str(delivery["payload"]))
+    assert event["data"]["payment_id"] == payment.id
+    assert event["data"]["previous_status"] == "pending"
+    assert event["data"]["status"] == "succeeded"
