@@ -272,7 +272,10 @@ def test_named_operator_tokens_record_authenticated_identity(
     monkeypatch.delenv("FRINGEPAY_OPERATOR_API_TOKEN", raising=False)
     monkeypatch.setenv(
         "FRINGEPAY_OPERATOR_API_TOKENS",
-        '{"alice":"alice-operator-secret-that-is-at-least-32-chars","bob":"bob-operator-secret-that-is-at-least-32-chars"}',
+        """{
+            "alice": "alice-operator-secret-that-is-at-least-32-chars",
+            "bob": "bob-operator-secret-that-is-at-least-32-chars"
+        }""",
     )
     get_settings.cache_clear()
     try:
