@@ -1800,3 +1800,51 @@ class PaymentRepository:
                     )
                 )
         return api_key
+
+
+    async def rotate_api_key(
+        self, tenant_id: str, current_api_key: str, label: str
+    ) -> str:
+        """Atomically revoke the presented key and issue its replacement."""
+        if not label.strip() or len(label) > 64:
+            raise ValueError("API key label must contain 1 to 64 characters")
+        if not current_api_key:
+            raise ValueError("current API key is required")
+        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        current_prefix = current_api_key[:24]
+        replacement = "fp_test_" + secrets.token_urlsafe(32)
+        replacement_hash = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.scalar(
+                    select(TenantRow)
+                    .where(TenantRow.id == tenant_id)
+                    .with_for_update()
+                )
+                if tenant is None:
+                    raise KeyError("tenant not found")
+                if tenant.status != "active":
+                    raise ValueError("cannot rotate an API key for an inactive tenant")
+                credential = await session.scalar(
+                    select(ApiCredentialRow)
+                    .where(
+                        ApiCredentialRow.tenant_id == tenant_id,
+                        ApiCredentialRow.key_prefix == current_prefix,
+                        ApiCredentialRow.key_hash == current_hash,
+                        ApiCredentialRow.revoked_at.is_(None),
+                    )
+                    .with_for_update()
+                )
+                if credential is None:
+                    raise ValueError("current API key is no longer active")
+                credential.revoked_at = datetime.now(UTC)
+                session.add(
+                    ApiCredentialRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        key_prefix=replacement[:24],
+                        key_hash=replacement_hash,
+                        label=label.strip(),
+                    )
+                )
+        return replacement
