@@ -1187,7 +1187,10 @@ class PaymentRepository:
             )
             rows = (await session.scalars(
                 select(MerchantWebhookDeliveryRow).where(*filters)
-                .order_by(MerchantWebhookDeliveryRow.created_at.desc(), MerchantWebhookDeliveryRow.id)
+                .order_by(
+                    MerchantWebhookDeliveryRow.created_at.desc(),
+                    MerchantWebhookDeliveryRow.id,
+                )
                 .offset(offset).limit(limit)
             )).all()
             return {
