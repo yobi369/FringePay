@@ -1258,7 +1258,9 @@ class PaymentRepository:
                         attempt.finished_at = now
 
     async def recover_stale_webhook_deliveries(self, stale_after_seconds: int = 60) -> int:
-        """Retry expired delivery leases; receivers deduplicate by event ID."""
+        """Recover expired leases without exceeding the delivery attempt limit."""
+        if stale_after_seconds <= 0:
+            raise ValueError("stale_after_seconds must be positive")
         now = datetime.now(UTC)
         cutoff = now - timedelta(seconds=stale_after_seconds)
         async with self.database.sessions() as session:
@@ -1270,10 +1272,15 @@ class PaymentRepository:
                     ).with_for_update(skip_locked=True)
                 )).all()
                 for row in rows:
-                    row.status = "retry"
-                    row.available_at = now
+                    exhausted = row.attempts >= 12
+                    row.status = "dead_letter" if exhausted else "retry"
+                    if not exhausted:
+                        row.available_at = now
                     row.locked_at = None
-                    row.last_error_code = "delivery_lease_expired"
+                    row.last_error_code = (
+                        "delivery_attempt_limit" if exhausted
+                        else "delivery_lease_expired"
+                    )
                     row.updated_at = now
                     attempt = await session.scalar(
                         select(MerchantWebhookAttemptRow).where(
@@ -1282,8 +1289,8 @@ class PaymentRepository:
                         ).order_by(MerchantWebhookAttemptRow.attempt_number.desc()).limit(1)
                     )
                     if attempt is not None:
-                        attempt.outcome = "retry"
-                        attempt.error_code = "delivery_lease_expired"
+                        attempt.outcome = "dead_letter" if exhausted else "retry"
+                        attempt.error_code = row.last_error_code
                         attempt.finished_at = now
                 return len(rows)
 
