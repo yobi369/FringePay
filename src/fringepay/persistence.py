@@ -45,7 +45,7 @@ from fringepay.reconciliation import (
 )
 from fringepay.service import CreatePayment
 
-LATEST_SCHEMA_REVISION = "0011_webhook_delivery_management"
+LATEST_SCHEMA_REVISION = "0012_webhook_attempt_audit"
 
 
 class Base(DeclarativeBase):
