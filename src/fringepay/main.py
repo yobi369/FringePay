@@ -7,6 +7,7 @@ from sqlalchemy import text
 
 from fringepay.api import router as payments_router
 from fringepay.api import webhook_router
+from fringepay.merchant_webhooks import router as merchant_webhook_router
 from fringepay.config import get_settings
 from fringepay.persistence import (
     LATEST_SCHEMA_REVISION,
@@ -74,3 +75,4 @@ async def api_status() -> dict[str, str]:
 
 app.include_router(payments_router, prefix=settings.api_prefix)
 app.include_router(webhook_router, prefix=settings.api_prefix)
+app.include_router(merchant_webhook_router, prefix=settings.api_prefix)
