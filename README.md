@@ -101,6 +101,10 @@ Compose starts the API and worker as separate services. The worker uses the sele
 - GET /v1/status — confirms sandbox-only mode.
 - POST /v1/payments — reserve a payment and queue dispatch; returns HTTP 202. Requires X-API-Key and Idempotency-Key headers plus JSON body with amount_minor, currency, and reference. Daraja requests also require phone_number.
 - GET /v1/payments — list the authenticated tenant's payments with bounded limit/offset pagination and optional status filtering; requires X-API-Key.
+- GET /v1/api-keys — list the authenticated tenant's credential metadata (prefix, label, creation/revocation timestamps, current-key flag); secret material and hashes are never returned.
+- POST /v1/api-keys/rotate — atomically replace the credential used for the request; the new secret is returned once.
+- POST /v1/api-keys/{credential_id}/revoke — revoke another credential belonging to the authenticated tenant; requires a non-empty reason and records an audit event. The active request credential cannot revoke itself.
+- GET /v1/api-keys/audit — retrieve tenant-scoped key rotation and revocation audit history.
 - POST/GET/DELETE /v1/webhook-endpoints — manage tenant-scoped outbound webhook endpoints; the signing secret is displayed once at creation.
 
 See [Outbound webhook delivery](docs/api/outbound-webhooks.md) for payloads, signature verification, retries, and delivery semantics.
