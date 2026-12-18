@@ -40,6 +40,7 @@ app = FastAPI(
     version="0.1.0",
     docs_url="/docs" if settings.environment in {"development", "test"} else None,
     redoc_url=None,
+    lifespan=lifespan,
 )
 
 
