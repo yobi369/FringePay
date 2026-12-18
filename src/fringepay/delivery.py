@@ -47,7 +47,8 @@ async def deliver_one(
         "X-FringePay-Signature": signature,
     }
     try:
-        response = await client.post(url, content=body, headers=headers)
+        async with client.stream("POST", url, content=body, headers=headers) as response:
+            response_status = response.status_code
     except (httpx.TimeoutException, httpx.NetworkError, httpx.ProtocolError):
         await repository.retry_webhook_delivery(
             delivery_id, "endpoint_unreachable"
@@ -61,23 +62,23 @@ async def deliver_one(
         logger.exception("Merchant webhook request failed")
         return True
 
-    if 200 <= response.status_code < 300:
+    if 200 <= response_status < 300:
         await repository.complete_webhook_delivery(
-            delivery_id, response.status_code
+            delivery_id, response_status
         )
-    elif response.status_code == 410:
+    elif response_status == 410:
         await repository.disable_endpoint_for_delivery(delivery_id)
-    elif response.status_code in {408, 425, 429} or response.status_code >= 500:
+    elif response_status in {408, 425, 429} or response_status >= 500:
         await repository.retry_webhook_delivery(
             delivery_id,
-            f"http_{response.status_code}",
-            response.status_code,
+            f"http_{response_status}",
+            response_status,
         )
     else:
         await repository.retry_webhook_delivery(
             delivery_id,
-            f"http_{response.status_code}",
-            response.status_code,
+            f"http_{response_status}",
+            response_status,
             permanent=True,
         )
     return True
