@@ -106,6 +106,7 @@ Compose starts the API and worker as separate services. The worker uses the sele
 - POST /v1/api-keys/{credential_id}/revoke — revoke another credential belonging to the authenticated tenant; requires a non-empty reason and records an audit event. The active request credential cannot revoke itself.
 - GET /v1/api-keys/audit — retrieve tenant-scoped key rotation and revocation audit history.
 - POST /v1/operator/tenants/{tenant_id}/api-keys — issue a tenant credential using the separate `X-Operator-Token` control-plane credential; requires `label` and an audit `reason`, returns the secret once, and records issuance atomically.
+- POST /v1/operator/tenants/{tenant_id}/api-keys/{credential_id}/revoke — revoke a tenant credential through the same operator-only control plane; requires an audit `reason` and records the operator action.
 - POST/GET/DELETE /v1/webhook-endpoints — manage tenant-scoped outbound webhook endpoints; the signing secret is displayed once at creation.
 
 See [Outbound webhook delivery](docs/api/outbound-webhooks.md) for payloads, signature verification, retries, and delivery semantics.
