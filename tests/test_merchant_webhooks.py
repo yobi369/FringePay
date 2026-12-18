@@ -8,10 +8,12 @@ import httpx
 import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from fringepay.config import get_settings
 from fringepay.delivery import deliver_one
+from fringepay.main import app
 from fringepay.domain import Money, PaymentStatus
 from fringepay.persistence import (
     Database,
@@ -203,3 +205,56 @@ async def test_webhook_url_validator_rejects_private_dns_results(monkeypatch) ->
     monkeypatch.setattr(socket, "getaddrinfo", private_resolution)
     with pytest.raises(ValueError, match="non-public"):
         await validate_webhook_url("https://merchant.example/events")
+
+
+def test_endpoint_management_api_is_tenant_authenticated_and_secret_is_one_time(
+    tmp_path: Path, monkeypatch
+) -> None:
+    database_url = f"sqlite+aiosqlite:///{tmp_path / 'webhook-endpoint-api.db'}"
+    monkeypatch.setenv("FRINGEPAY_DATABASE_URL", database_url)
+    monkeypatch.setenv(
+        "FRINGEPAY_WEBHOOK_SECRET_ENCRYPTION_KEY",
+        Fernet.generate_key().decode("ascii"),
+    )
+    get_settings.cache_clear()
+
+    async def allow_test_destination(url: str) -> None:
+        assert url == "https://merchant.example/api/events"
+
+    monkeypatch.setattr(
+        "fringepay.merchant_webhooks.validate_webhook_url",
+        allow_test_destination,
+    )
+    try:
+        with TestClient(app) as client:
+            headers = {"X-API-Key": "local-development-key"}
+            created = client.post(
+                "/v1/webhook-endpoints",
+                headers=headers,
+                json={"url": "https://merchant.example/api/events"},
+            )
+            assert created.status_code == 201
+            body = created.json()
+            assert body["secret"].startswith("fpwhsec_")
+            endpoint_id = body["id"]
+
+            listed = client.get("/v1/webhook-endpoints", headers=headers)
+            assert listed.status_code == 200
+            assert len(listed.json()["items"]) == 1
+            assert "secret" not in listed.json()["items"][0]
+
+            disabled = client.delete(
+                f"/v1/webhook-endpoints/{endpoint_id}",
+                headers=headers,
+            )
+            assert disabled.status_code == 204
+
+            listed_after_disable = client.get(
+                "/v1/webhook-endpoints", headers=headers
+            )
+            assert listed_after_disable.json()["items"][0]["enabled"] is False
+
+            unauthenticated = client.get("/v1/webhook-endpoints")
+            assert unauthenticated.status_code == 401
+    finally:
+        get_settings.cache_clear()
