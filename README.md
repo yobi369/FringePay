@@ -105,6 +105,7 @@ Compose starts the API and worker as separate services. The worker uses the sele
 - POST /v1/api-keys/rotate — atomically replace the credential used for the request; the new secret is returned once.
 - POST /v1/api-keys/{credential_id}/revoke — revoke another credential belonging to the authenticated tenant; requires a non-empty reason and records an audit event. The active request credential cannot revoke itself.
 - GET /v1/api-keys/audit — retrieve tenant-scoped key rotation and revocation audit history.
+- POST /v1/operator/tenants/{tenant_id}/api-keys — issue a tenant credential using the separate `X-Operator-Token` control-plane credential; requires `label` and an audit `reason`, returns the secret once, and records issuance atomically.
 - POST/GET/DELETE /v1/webhook-endpoints — manage tenant-scoped outbound webhook endpoints; the signing secret is displayed once at creation.
 
 See [Outbound webhook delivery](docs/api/outbound-webhooks.md) for payloads, signature verification, retries, and delivery semantics.
@@ -138,3 +139,8 @@ Never commit credentials, private keys, production customer data, or real paymen
 ## License
 
 License selection is intentionally pending until the owner confirms the intended distribution and commercial model.
+
+
+### Operator credential issuance
+
+Configure `FRINGEPAY_OPERATOR_API_TOKEN` as a high-entropy secret in the deployment secret manager. This credential is separate from merchant `X-API-Key` values. The operator issuance endpoint fails closed with HTTP 503 when it is not configured and returns HTTP 401 for missing or incorrect tokens. Issuance and its audit event are committed in one database transaction; the plaintext API key is returned only in the issuance response. Never expose the operator token to merchant applications or commit it to source control.
