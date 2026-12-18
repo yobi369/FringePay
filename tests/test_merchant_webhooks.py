@@ -5,6 +5,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import pytest_asyncio
 from cryptography.fernet import Fernet
 
 from fringepay.config import get_settings
@@ -15,7 +16,7 @@ from fringepay.service import CreatePayment
 from fringepay.webhooks import verify_hmac_webhook
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def webhook_repository(tmp_path: Path, monkeypatch):
     database_url = f"sqlite+aiosqlite:///{tmp_path / 'merchant-webhooks.db'}"
     monkeypatch.setenv("FRINGEPAY_DATABASE_URL", database_url)
