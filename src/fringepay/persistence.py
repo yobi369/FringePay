@@ -45,7 +45,7 @@ from fringepay.reconciliation import (
 )
 from fringepay.service import CreatePayment
 
-LATEST_SCHEMA_REVISION = "0012_webhook_attempt_audit"
+LATEST_SCHEMA_REVISION = "0014_api_credential_audit"
 
 
 class Base(DeclarativeBase):
@@ -88,6 +88,9 @@ class TenantStatusEventRow(Base):
 
 class ApiCredentialRow(Base):
     __tablename__ = "api_credentials"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_api_credentials_tenant_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(
@@ -100,6 +103,32 @@ class ApiCredentialRow(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ApiCredentialEventRow(Base):
+    __tablename__ = "api_credential_events"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "credential_id"],
+            ["api_credentials.tenant_id", "api_credentials.id"],
+            ondelete="RESTRICT",
+        ),
+        Index(
+            "ix_api_credential_events_tenant_time",
+            "tenant_id",
+            "occurred_at",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    credential_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    action: Mapped[str] = mapped_column(String(24), nullable=False)
+    actor: Mapped[str] = mapped_column(String(128), nullable=False)
+    reason: Mapped[str] = mapped_column(String(256), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
 
 
 class PaymentRow(Base):
@@ -1681,6 +1710,16 @@ class PaymentRepository:
                 if credential is None:
                     return False
                 credential.revoked_at = datetime.now(UTC)
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential.id,
+                        action="revoked",
+                        actor="admin-cli",
+                        reason="Credential revoked via administrative CLI",
+                    )
+                )
                 return True
 
     async def create_tenant(self, name: str) -> tuple[str, str]:
@@ -1800,3 +1839,224 @@ class PaymentRepository:
                     )
                 )
         return api_key
+
+
+    async def issue_api_key_with_audit(
+        self, tenant_id: str, label: str, actor: str, reason: str
+    ) -> str:
+        """Issue a credential and record its operator audit event atomically."""
+        if not label.strip() or len(label) > 64:
+            raise ValueError("API key label must contain 1 to 64 characters")
+        if not actor.strip() or len(actor) > 128:
+            raise ValueError("audit actor must contain 1 to 128 characters")
+        if not reason.strip() or len(reason) > 256:
+            raise ValueError("audit reason must contain 1 to 256 characters")
+        api_key = "fp_test_" + secrets.token_urlsafe(32)
+        credential_id = str(uuid4())
+        key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.scalar(
+                    select(TenantRow).where(TenantRow.id == tenant_id).with_for_update()
+                )
+                if tenant is None:
+                    raise KeyError("tenant not found")
+                if tenant.status != "active":
+                    raise ValueError("cannot issue an API key for an inactive tenant")
+                session.add(
+                    ApiCredentialRow(
+                        id=credential_id,
+                        tenant_id=tenant_id,
+                        key_prefix=api_key[:24],
+                        key_hash=key_hash,
+                        label=label.strip(),
+                    )
+                )
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential_id,
+                        action="issued",
+                        actor=actor.strip(),
+                        reason=reason.strip(),
+                    )
+                )
+        return api_key
+
+    async def rotate_api_key(
+        self, tenant_id: str, current_api_key: str, label: str
+    ) -> str:
+        """Atomically revoke the presented key and issue its replacement."""
+        if not label.strip() or len(label) > 64:
+            raise ValueError("API key label must contain 1 to 64 characters")
+        if not current_api_key:
+            raise ValueError("current API key is required")
+        current_hash = hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+        current_prefix = current_api_key[:24]
+        replacement = "fp_test_" + secrets.token_urlsafe(32)
+        replacement_hash = hashlib.sha256(replacement.encode("utf-8")).hexdigest()
+        async with self.database.sessions() as session:
+            async with session.begin():
+                tenant = await session.scalar(
+                    select(TenantRow)
+                    .where(TenantRow.id == tenant_id)
+                    .with_for_update()
+                )
+                if tenant is None:
+                    raise KeyError("tenant not found")
+                if tenant.status != "active":
+                    raise ValueError("cannot rotate an API key for an inactive tenant")
+                credential = await session.scalar(
+                    select(ApiCredentialRow)
+                    .where(
+                        ApiCredentialRow.tenant_id == tenant_id,
+                        ApiCredentialRow.key_prefix == current_prefix,
+                        ApiCredentialRow.key_hash == current_hash,
+                        ApiCredentialRow.revoked_at.is_(None),
+                    )
+                    .with_for_update()
+                )
+                if credential is None:
+                    raise ValueError("current API key is no longer active")
+                credential.revoked_at = datetime.now(UTC)
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential.id,
+                        action="rotated",
+                        actor=f"api_key:{current_prefix}",
+                        reason="Credential rotated via authenticated API request",
+                    )
+                )
+                session.add(
+                    ApiCredentialRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        key_prefix=replacement[:24],
+                        key_hash=replacement_hash,
+                        label=label.strip(),
+                    )
+                )
+        return replacement
+
+    async def list_api_keys(
+        self, tenant_id: str, current_api_key: str | None, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """List safe credential metadata for the authenticated tenant only."""
+        if limit < 1 or limit > 100:
+            raise ValueError("API key list limit must be between 1 and 100")
+        current_hash = (
+            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+            if current_api_key is not None
+            else None
+        )
+        async with self.database.sessions() as session:
+            tenant = await session.get(TenantRow, tenant_id)
+            if tenant is None:
+                raise KeyError("tenant not found")
+            credentials = (
+                await session.scalars(
+                    select(ApiCredentialRow)
+                    .where(ApiCredentialRow.tenant_id == tenant_id)
+                    .order_by(ApiCredentialRow.created_at.desc())
+                    .limit(limit)
+                )
+            ).all()
+            return [
+                {
+                    "id": credential.id,
+                    "key_prefix": credential.key_prefix,
+                    "label": credential.label,
+                    "created_at": credential.created_at,
+                    "revoked_at": credential.revoked_at,
+                    "is_current": (
+                        hmac.compare_digest(credential.key_hash, current_hash)
+                        if current_hash is not None
+                        else None
+                    ),
+                }
+                for credential in credentials
+            ]
+
+    async def revoke_api_key_by_id(
+        self,
+        tenant_id: str,
+        credential_id: str,
+        current_api_key: str | None,
+        actor: str,
+        reason: str,
+    ) -> bool:
+        """Revoke another tenant credential and append an immutable audit event."""
+        if not actor.strip() or len(actor) > 128:
+            raise ValueError("audit actor must contain 1 to 128 characters")
+        if not reason.strip() or len(reason) > 256:
+            raise ValueError("audit reason must contain 1 to 256 characters")
+        current_hash = (
+            hashlib.sha256(current_api_key.encode("utf-8")).hexdigest()
+            if current_api_key is not None
+            else None
+        )
+        async with self.database.sessions() as session:
+            async with session.begin():
+                credential = await session.scalar(
+                    select(ApiCredentialRow)
+                    .where(
+                        ApiCredentialRow.id == credential_id,
+                        ApiCredentialRow.tenant_id == tenant_id,
+                    )
+                    .with_for_update()
+                )
+                if credential is None:
+                    return False
+                if current_hash is not None and hmac.compare_digest(
+                    credential.key_hash, current_hash
+                ):
+                    raise ValueError(
+                        "cannot revoke the credential used for this request; use rotation"
+                    )
+                if credential.revoked_at is not None:
+                    raise ValueError("API key is already revoked")
+                credential.revoked_at = datetime.now(UTC)
+                session.add(
+                    ApiCredentialEventRow(
+                        id=str(uuid4()),
+                        tenant_id=tenant_id,
+                        credential_id=credential.id,
+                        action="revoked",
+                        actor=actor.strip(),
+                        reason=reason.strip(),
+                    )
+                )
+                return True
+
+    async def api_key_audit_history(
+        self, tenant_id: str, limit: int = 100
+    ) -> list[dict[str, object]]:
+        """Return credential lifecycle events without exposing credential material."""
+        if limit < 1 or limit > 100:
+            raise ValueError("API key audit limit must be between 1 and 100")
+        async with self.database.sessions() as session:
+            tenant = await session.get(TenantRow, tenant_id)
+            if tenant is None:
+                raise KeyError("tenant not found")
+            events = (
+                await session.scalars(
+                    select(ApiCredentialEventRow)
+                    .where(ApiCredentialEventRow.tenant_id == tenant_id)
+                    .order_by(ApiCredentialEventRow.occurred_at.desc())
+                    .limit(limit)
+                )
+            ).all()
+            return [
+                {
+                    "id": event.id,
+                    "credential_id": event.credential_id,
+                    "action": event.action,
+                    "actor": event.actor,
+                    "reason": event.reason,
+                    "occurred_at": event.occurred_at,
+                }
+                for event in events
+            ]
