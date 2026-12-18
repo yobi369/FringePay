@@ -263,9 +263,7 @@ class ProviderWebhookEventRow(Base):
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     event_id: Mapped[str] = mapped_column(String(128), nullable=False)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    payment_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("payments.id", ondelete="RESTRICT"), nullable=False
-    )
+    payment_id: Mapped[str] = mapped_column(String(36), nullable=False)
     received_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
@@ -274,6 +272,7 @@ class ProviderWebhookEventRow(Base):
 class MerchantWebhookEndpointRow(Base):
     __tablename__ = "merchant_webhook_endpoints"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_webhook_endpoints_tenant_id"),
         Index("ix_merchant_webhook_endpoints_tenant_enabled", "tenant_id", "enabled"),
     )
 
@@ -293,15 +292,22 @@ class MerchantWebhookEndpointRow(Base):
 class MerchantWebhookDeliveryRow(Base):
     __tablename__ = "merchant_webhook_deliveries"
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "endpoint_id"],
+            ["merchant_webhook_endpoints.tenant_id", "merchant_webhook_endpoints.id"],
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "payment_id"],
+            ["payments.tenant_id", "payments.id"],
+            ondelete="RESTRICT",
+        ),
         UniqueConstraint("endpoint_id", "event_id", name="uq_merchant_webhook_endpoint_event"),
         Index("ix_merchant_webhook_deliveries_due", "status", "available_at"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    endpoint_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("merchant_webhook_endpoints.id", ondelete="RESTRICT"),
-        nullable=False,
-    )
+    endpoint_id: Mapped[str] = mapped_column(String(36), nullable=False)
     tenant_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False
     )
