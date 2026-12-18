@@ -1131,6 +1131,16 @@ class PaymentRepository:
                 row.locked_at = None
                 row.last_error_code = None
                 row.updated_at = datetime.now(UTC)
+                attempt = await session.scalar(
+                    select(MerchantWebhookAttemptRow).where(
+                        MerchantWebhookAttemptRow.delivery_id == row.id,
+                        MerchantWebhookAttemptRow.outcome == "processing",
+                    ).order_by(MerchantWebhookAttemptRow.attempt_number.desc()).limit(1)
+                )
+                if attempt is not None:
+                    attempt.outcome = "delivered"
+                    attempt.response_status = response_status
+                    attempt.finished_at = row.updated_at
 
     async def retry_webhook_delivery(
         self, delivery_id: str, error_code: str, response_status: int | None = None,
@@ -1154,6 +1164,17 @@ class PaymentRepository:
                 row.last_error_code = error_code[:64]
                 row.locked_at = None
                 row.updated_at = now
+                attempt = await session.scalar(
+                    select(MerchantWebhookAttemptRow).where(
+                        MerchantWebhookAttemptRow.delivery_id == row.id,
+                        MerchantWebhookAttemptRow.outcome == "processing",
+                    ).order_by(MerchantWebhookAttemptRow.attempt_number.desc()).limit(1)
+                )
+                if attempt is not None:
+                    attempt.outcome = "dead_letter" if row.status == "dead_letter" else "retry"
+                    attempt.response_status = response_status
+                    attempt.error_code = error_code[:64]
+                    attempt.finished_at = now
 
     async def disable_endpoint_for_delivery(self, delivery_id: str) -> None:
         """Disable an endpoint that explicitly reports it has been removed (HTTP 410)."""
@@ -1183,7 +1204,18 @@ class PaymentRepository:
                     delivery.status = "dead_letter"
                     delivery.last_error_code = "endpoint_gone"
                     delivery.locked_at = None
-                    delivery.updated_at = datetime.now(UTC)
+                    delivery.updated_at = now
+                    attempt = await session.scalar(
+                        select(MerchantWebhookAttemptRow).where(
+                            MerchantWebhookAttemptRow.delivery_id == delivery.id,
+                            MerchantWebhookAttemptRow.outcome == "processing",
+                        ).order_by(MerchantWebhookAttemptRow.attempt_number.desc()).limit(1)
+                    )
+                    if attempt is not None:
+                        attempt.outcome = "dead_letter"
+                        attempt.response_status = 410
+                        attempt.error_code = "endpoint_gone"
+                        attempt.finished_at = now
 
     async def recover_stale_webhook_deliveries(self, stale_after_seconds: int = 60) -> int:
         """Retry expired delivery leases; receivers deduplicate by event ID."""
@@ -1203,6 +1235,16 @@ class PaymentRepository:
                     row.locked_at = None
                     row.last_error_code = "delivery_lease_expired"
                     row.updated_at = now
+                    attempt = await session.scalar(
+                        select(MerchantWebhookAttemptRow).where(
+                            MerchantWebhookAttemptRow.delivery_id == row.id,
+                            MerchantWebhookAttemptRow.outcome == "processing",
+                        ).order_by(MerchantWebhookAttemptRow.attempt_number.desc()).limit(1)
+                    )
+                    if attempt is not None:
+                        attempt.outcome = "retry"
+                        attempt.error_code = "delivery_lease_expired"
+                        attempt.finished_at = now
                 return len(rows)
 
     async def list_webhook_deliveries(
@@ -1246,8 +1288,22 @@ class PaymentRepository:
             if row is None:
                 return None
             endpoint = await session.get(MerchantWebhookEndpointRow, row.endpoint_id)
+            attempts = (await session.scalars(
+                select(MerchantWebhookAttemptRow).where(
+                    MerchantWebhookAttemptRow.delivery_id == row.id,
+                    MerchantWebhookAttemptRow.tenant_id == tenant_id,
+                ).order_by(MerchantWebhookAttemptRow.attempt_number)
+            )).all()
             return {
                 **self._webhook_delivery_metadata(row),
+                "attempt_history": [{
+                    "attempt_number": attempt.attempt_number,
+                    "outcome": attempt.outcome,
+                    "response_status": attempt.response_status,
+                    "error_code": attempt.error_code,
+                    "started_at": attempt.started_at,
+                    "finished_at": attempt.finished_at,
+                } for attempt in attempts],
                 "endpoint_url": endpoint.url if endpoint else None,
                 "payload": json.loads(row.payload),
             }
