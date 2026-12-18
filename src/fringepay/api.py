@@ -94,7 +94,46 @@ class OperatorApiKeyIssueBody(BaseModel):
     reason: str = Field(min_length=1, max_length=256)
 
 
-operator_router = APIRouter(prefix="/operator", tags=["operator administration"])
+async def require_operator_token(
+) -> None:
+    """Authenticate control-plane requests with a dedicated operator credential."""
+
+
+operator_router = APIRouter(
+    prefix="/operator",
+    tags=["operator administration"],
+    dependencies=[Depends(require_operator_token)],
+)
+
+
+@operator_router.get("/tenants/{tenant_id}/api-keys")
+async def operator_list_api_keys(
+    tenant_id: str,
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> dict[str, object]:
+    """List safe credential metadata for a tenant; never return key material."""
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        keys = await repository.list_api_keys(tenant_id, None, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="tenant not found") from exc
+    return {"items": keys, "count": len(keys), "limit": limit}
+
+
+@operator_router.get("/tenants/{tenant_id}/api-keys/audit")
+async def operator_list_api_key_audit(
+    tenant_id: str,
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> dict[str, object]:
+    """Read a tenant's credential lifecycle audit history."""
+    repository: PaymentRepository = request.app.state.repository
+    try:
+        events = await repository.api_key_audit_history(tenant_id, limit=limit)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="tenant not found") from exc
+    return {"items": events, "count": len(events), "limit": limit}
 
 
 @operator_router.post(
