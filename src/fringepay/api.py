@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
@@ -115,9 +116,9 @@ async def create_payment(
 @router.get("", response_model=PaymentListResponse)
 async def list_payments(
     request: Request,
-    limit: int = Query(default=50, ge=1, le=100),
-    offset: int = Query(default=0, ge=0, le=100000),
-    payment_status: PaymentStatus | None = Query(default=None, alias="status"),
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=100000)] = 0,
+    payment_status: Annotated[PaymentStatus | None, Query(alias="status")] = None,
 ) -> PaymentListResponse:
     """List only the authenticated tenant's payments with bounded pagination."""
     repository: PaymentRepository = request.app.state.repository
