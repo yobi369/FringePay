@@ -101,6 +101,9 @@ Compose starts the API and worker as separate services. The worker uses the sele
 - GET /v1/status — confirms sandbox-only mode.
 - POST /v1/payments — reserve a payment and queue dispatch; returns HTTP 202. Requires X-API-Key and Idempotency-Key headers plus JSON body with amount_minor, currency, and reference. Daraja requests also require phone_number.
 - GET /v1/payments — list the authenticated tenant's payments with bounded limit/offset pagination and optional status filtering; requires X-API-Key.
+- POST/GET/DELETE /v1/webhook-endpoints — manage tenant-scoped outbound webhook endpoints; the signing secret is displayed once at creation.
+
+See [Outbound webhook delivery](docs/api/outbound-webhooks.md) for payloads, signature verification, retries, and delivery semantics.
 - GET /v1/payments/{payment_id} — retrieve a persisted payment; requires X-API-Key.
 - POST /v1/webhooks/sandbox — accept a signed sandbox status callback; requires X-Provider-Event-Id and X-FringePay-Signature, not the client API key.
 - POST /v1/webhooks/daraja — receive a Daraja callback; requires the shared token in the callback URL, then verifies status using Daraja query credentials.
