@@ -1955,7 +1955,9 @@ class PaymentRepository:
                 if credential is None:
                     return False
                 if hmac.compare_digest(credential.key_hash, current_hash):
-                    raise ValueError("cannot revoke the credential used for this request; use rotation")
+                    raise ValueError(
+                        "cannot revoke the credential used for this request; use rotation"
+                    )
                 if credential.revoked_at is not None:
                     raise ValueError("API key is already revoked")
                 credential.revoked_at = datetime.now(UTC)
