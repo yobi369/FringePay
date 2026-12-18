@@ -335,6 +335,32 @@ class MerchantWebhookDeliveryRow(Base):
     )
 
 
+
+class MerchantWebhookAttemptRow(Base):
+    __tablename__ = "merchant_webhook_attempts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "delivery_id"],
+            ["merchant_webhook_deliveries.tenant_id", "merchant_webhook_deliveries.id"],
+            ondelete="RESTRICT",
+        ),
+        UniqueConstraint("delivery_id", "attempt_number", name="uq_webhook_attempt_sequence"),
+        Index("ix_webhook_attempts_delivery", "delivery_id", "attempt_number"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    delivery_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    outcome: Mapped[str] = mapped_column(String(24), nullable=False, default="processing")
+    response_status: Mapped[int | None] = mapped_column(Integer)
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class WebhookReplayConflict(ValueError):
     """Raised when a provider reuses an event ID for different content."""
 
@@ -1073,6 +1099,16 @@ class PaymentRepository:
                     return None
                 delivery = await session.get(MerchantWebhookDeliveryRow, delivery_id)
                 endpoint = await session.get(MerchantWebhookEndpointRow, delivery.endpoint_id)
+                previous_attempt = await session.scalar(
+                    select(func.max(MerchantWebhookAttemptRow.attempt_number)).where(
+                        MerchantWebhookAttemptRow.delivery_id == delivery.id
+                    )
+                )
+                session.add(MerchantWebhookAttemptRow(
+                    id=str(uuid4()), tenant_id=delivery.tenant_id,
+                    delivery_id=delivery.id, attempt_number=int(previous_attempt or 0) + 1,
+                    outcome="processing", started_at=now,
+                ))
                 if endpoint is None or not endpoint.enabled:
                     delivery.status = "dead_letter"
                     delivery.locked_at = None
