@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from fringepay.domain import PaymentStatus
-from fringepay.persistence import PaymentRepository, PaymentRow
 from sqlalchemy import func, select
+
+from fringepay.domain import Payment, PaymentStatus
+from fringepay.persistence import PaymentRepository, PaymentRow
 
 
 async def list_tenant_payments(
@@ -14,7 +15,7 @@ async def list_tenant_payments(
     limit: int,
     offset: int,
     payment_status: PaymentStatus | None = None,
-):
+) -> tuple[list[Payment], int]:
     """Return one tenant's payments in stable newest-first order and total count."""
     filters = [PaymentRow.tenant_id == tenant_id]
     if payment_status is not None:
