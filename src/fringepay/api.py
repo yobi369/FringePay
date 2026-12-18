@@ -109,8 +109,10 @@ async def require_operator_token(
     for operator_id, configured_token in settings.operator_api_tokens.items():
         if secrets.compare_digest(operator_token, configured_token):
             matched_operator = operator_id
-    if matched_operator is None and settings.operator_api_token and secrets.compare_digest(
-        operator_token, settings.operator_api_token
+    if (
+        matched_operator is None
+        and settings.operator_api_token
+        and secrets.compare_digest(operator_token, settings.operator_api_token)
     ):
         matched_operator = "operator-token"
     if matched_operator is None:
